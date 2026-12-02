@@ -144,43 +144,60 @@ Sentinel/
 
 ---
 
-## 5. Execution Workflow
+## 5. How to Run This Project
 
-Run the pipeline from the `Sentinel/` directory:
+> **No WSL / Ubuntu or GPU required.** Sentinels runs natively on **Windows, Linux, or macOS** using Python `3.10+` on a normal laptop CPU.
 
-1. **Install dependencies:**
-   ```bash
-   pip install -r requirements.txt
-   ```
-2. **Preprocess the dataset** *(uses CSVs in `data/raw/` if present, or generates a realistic synthetic lab dataset automatically)*:
-   ```bash
-   python main.py --preprocess
-   ```
-3. **Train both ML engines (Clustering + Classification):**
-   ```bash
-   python main.py --train
-   ```
-4. **Run Real-Time Intrusion Detection:**
-   - **Simulated traffic mode (safe for lab demo):**
-     ```bash
-     python main.py --detect-sim --limit 100
-     ```
-   - **PCAP replay mode:**
-     ```bash
-     python main.py --detect-sim --pcap path/to/capture.pcap
-     ```
-   - **Live network interface mode (requires Admin/root + Npcap/libpcap):**
-     ```bash
-     python main.py --detect-live
-     ```
-   - **Run full pipeline end-to-end (Preprocess → Train → Simulated Demo):**
-     ```bash
-     python main.py --all
-     ```
-   - **Launch optional Streamlit SOC Dashboard (for later UI polishing/demos):**
-     ```bash
-     streamlit run dashboard.py
-     ```
+### Step 1: Clone & Install Dependencies
+```bash
+git clone https://github.com/julqarnaeen/Sentinel.git
+cd Sentinel
+pip install -r requirements.txt
+```
+
+### Step 2: Preprocess & Train the ML Models
+*(Uses any CICIDS2017 `.csv` / `.parquet` files placed inside `data/raw/`. If `data/raw/` is empty, Sentinels automatically generates a realistic synthetic lab dataset so you can test immediately.)*
+```bash
+python main.py --preprocess
+python main.py --train
+```
+This saves the trained models in `models/` and evaluation plots (`pca_clusters.png`, `confusion_matrix.png`, `feature_importance.png`) in `logs/`.
+
+### Step 3: Run Real-Time Intrusion Detection
+Choose any mode below:
+
+- **Option A — Dark-Mode SOC Web Dashboard (Recommended for Demos):**
+  ```bash
+  streamlit run dashboard.py
+  ```
+  Then open **http://localhost:8501** in your browser and click **Start Live Stream** or explore the **Model Analytics**, **Interactive Flow Inspector**, and **Alert Logs** tabs.
+
+- **Option B — Safe Terminal Simulation Replay (CLI):**
+  ```bash
+  python main.py --detect-sim --limit 100
+  ```
+
+- **Option C — Offline Wireshark `.pcap` File Replay:**
+  ```bash
+  python main.py --detect-sim --pcap path/to/capture.pcap
+  ```
+
+- **Option D — One-Command Full Pipeline (Preprocess → Train → Simulated Demo):**
+  ```bash
+  python main.py --all
+  ```
+
+- **Option E — Live Network Interface Sniffing (Optional):**
+  - **Windows:** Install [Npcap](https://npcap.com/) (tick *WinPcap API-compatible Mode*) and open an **Administrator** terminal.
+  - **Linux / macOS:** Install `libpcap` (`sudo apt install libpcap-dev`) and run with `sudo`.
+  ```bash
+  python main.py --detect-live
+  ```
+
+### Step 4: Run Automated Tests (Optional)
+```bash
+python -m pytest tests/test_sentinels.py -v
+```
 
 ---
 
