@@ -1,0 +1,28 @@
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Large raw datasets (CICIDS2017 CSVs)
+data/raw/*.csv
+data/raw/*.pcap
+data/processed/*.csv
+
+# Trained model binaries
+models/*.joblib
+models/*.json
+
+# Runtime logs & generated plots
+logs/*.csv
+logs/*.log
+logs/*.png
+logs/*.json
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

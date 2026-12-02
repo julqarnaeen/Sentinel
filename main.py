@@ -1,0 +1,202 @@
+"""Unified CLI Entry Point for Sentinels: Real-Time Network Intrusion Detection System (NIDS)."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from rich.console import Console
+from rich.panel import Panel
+
+import config
+from data_preprocessing import run_preprocessing
+from realtime_detector import run_live, run_simulation
+from train_classifier import run_classifier_training
+from train_clustering import run_clustering_training
+
+console = Console()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="sentinels",
+        description=(
+            "Sentinels — Real-Time Network Intrusion Detection System (NIDS) "
+            "combining Unsupervised Anomaly Clustering & Supervised Attack Classification."
+        ),
+    )
+
+    # Pipeline stage flags
+    stage_group = parser.add_argument_group("Pipeline Stages")
+    stage_group.add_argument(
+        "--preprocess",
+        action="store_true",
+        help="Clean raw dataset CSVs (or generate realistic synthetic lab data), split, and scale.",
+    )
+    stage_group.add_argument(
+        "--train",
+        action="store_true",
+        help="Train both Unsupervised Clustering (K-Means + Isolation Forest) and Supervised Random Forest.",
+    )
+    stage_group.add_argument(
+        "--train-clustering",
+        action="store_true",
+        help="Train only the Unsupervised Anomaly Clustering models (K-Means + Isolation Forest).",
+    )
+    stage_group.add_argument(
+        "--train-classifier",
+        action="store_true",
+        help="Train only the Supervised Random Forest Classifier.",
+    )
+    stage_group.add_argument(
+        "--detect-sim",
+        action="store_true",
+        help="Run Real-Time NIDS in safe Traffic Simulation / Replay mode (CSV or PCAP).",
+    )
+    stage_group.add_argument(
+        "--detect-live",
+        action="store_true",
+        help="Run Real-Time NIDS on a live network interface (requires Npcap/libpcap & admin/root).",
+    )
+    stage_group.add_argument(
+        "--all",
+        action="store_true",
+        help="Run the complete pipeline end-to-end: preprocess -> train -> simulated detection demo.",
+    )
+
+    # Preprocessing options
+    prep_group = parser.add_argument_group("Preprocessing Options")
+    prep_group.add_argument(
+        "--raw-dir",
+        type=Path,
+        default=None,
+        help="Optional directory containing raw CICIDS2017 CSV files (default: data/raw/).",
+    )
+    prep_group.add_argument(
+        "--synthetic",
+        action="store_true",
+        help="Force generating a fresh synthetic lab dataset even if raw CSVs exist.",
+    )
+
+    # Detection options
+    detect_group = parser.add_argument_group("Real-Time Detection Options")
+    detect_group.add_argument(
+        "--csv",
+        type=Path,
+        default=None,
+        help="Custom flow CSV file to replay in --detect-sim mode.",
+    )
+    detect_group.add_argument(
+        "--pcap",
+        type=Path,
+        default=None,
+        help="PCAP/PCAPNG capture file to replay in --detect-sim mode.",
+    )
+    detect_group.add_argument(
+        "--delay",
+        type=float,
+        default=config.SIMULATION_DELAY_SECONDS,
+        help=f"Delay in seconds between simulated flows (default: {config.SIMULATION_DELAY_SECONDS}).",
+    )
+    detect_group.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Maximum number of flows to process in --detect-sim mode.",
+    )
+    detect_group.add_argument(
+        "--interface",
+        type=str,
+        default=config.NETWORK_INTERFACE,
+        help="Network interface name for --detect-live mode (default: auto-detect).",
+    )
+    detect_group.add_argument(
+        "--window",
+        type=float,
+        default=config.FLOW_WINDOW_SECONDS,
+        help=f"Sliding flow aggregation window in seconds (default: {config.FLOW_WINDOW_SECONDS}).",
+    )
+    detect_group.add_argument(
+        "--duration",
+        type=float,
+        default=None,
+        help="Optional capture duration in seconds for --detect-live mode.",
+    )
+    detect_group.add_argument(
+        "--no-live-ui",
+        action="store_true",
+        help="Print scrolling console alerts instead of the live full-screen Rich dashboard.",
+    )
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    any_action = any(
+        [
+            args.preprocess,
+            args.train,
+            args.train_clustering,
+            args.train_classifier,
+            args.detect_sim,
+            args.detect_live,
+            args.all,
+        ]
+    )
+
+    if not any_action:
+        console.print(
+            Panel.fit(
+                "[bold cyan]Sentinels — Real-Time Network Intrusion Detection System (NIDS)[/bold cyan]\n\n"
+                "Quick Start Commands:\n"
+                "  [green]python main.py --preprocess[/green]    Clean/prepare dataset & fit scaler\n"
+                "  [green]python main.py --train[/green]         Train K-Means, Isolation Forest & Random Forest\n"
+                "  [green]python main.py --detect-sim[/green]    Run safe simulated real-time detection demo\n"
+                "  [green]python main.py --detect-live[/green]   Run live packet sniffing (Admin/Root + Npcap)\n"
+                "  [green]python main.py --all[/green]           Run full pipeline end-to-end",
+                border_style="blue",
+            )
+        )
+        return 0
+
+    try:
+        if args.all or args.preprocess:
+            run_preprocessing(raw_dir=args.raw_dir, force_synthetic=args.synthetic)
+
+        if args.all or args.train or args.train_clustering:
+            run_clustering_training()
+
+        if args.all or args.train or args.train_classifier:
+            run_classifier_training()
+
+        if args.all or args.detect_sim:
+            sim_limit = args.limit if args.limit is not None else (30 if args.all else None)
+            run_simulation(
+                csv_path=args.csv,
+                pcap_path=args.pcap,
+                delay=args.delay,
+                limit=sim_limit,
+                no_live_ui=args.no_live_ui,
+            )
+
+        if args.detect_live:
+            run_live(
+                interface=args.interface,
+                window_seconds=args.window,
+                duration=args.duration,
+                no_live_ui=args.no_live_ui,
+            )
+
+    except (FileNotFoundError, ValueError, RuntimeError, PermissionError) as exc:
+        console.print(f"[bold red]Error:[/bold red] {exc}")
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
