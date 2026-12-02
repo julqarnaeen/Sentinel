@@ -614,11 +614,13 @@ def main() -> None:
         else:
             st.warning("Models Not Trained Yet", icon="⚠️")
 
-        raw_csvs = sorted(config.RAW_DATA_DIR.glob("*.csv"))
-        external_csvs = [p for p in raw_csvs if p.name != config.SYNTHETIC_DATASET_PATH.name]
+        raw_files = sorted(
+            list(config.RAW_DATA_DIR.glob("*.csv")) + list(config.RAW_DATA_DIR.glob("*.parquet"))
+        )
+        external_files = [p for p in raw_files if p.name != config.SYNTHETIC_DATASET_PATH.name]
         dataset_label = (
-            f"External CSV ({len(external_csvs)} file(s))"
-            if external_csvs
+            f"External CICIDS2017 ({len(external_files)} file(s))"
+            if external_files
             else ("Synthetic Lab Dataset" if config.SYNTHETIC_DATASET_PATH.exists() else "No Dataset Yet")
         )
         st.caption(f"**Active Dataset:** {dataset_label}")
