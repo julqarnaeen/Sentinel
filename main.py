@@ -1,4 +1,16 @@
-"""Unified CLI Entry Point for Sentinels: Real-Time Network Intrusion Detection System (NIDS)."""
+"""
+main.py — Unified Command-Line Entry Point for Sentinels NIDS
+=============================================================
+Role in Architecture:
+    Orchestrates every stage of the Sentinels Machine Learning pipeline from a
+    single terminal command so the entire project is easy to run and present:
+
+        python main.py --preprocess     # Stage 1: Clean, split & scale dataset
+        python main.py --train          # Stage 2: Train K-Means, Isolation Forest & RF
+        python main.py --detect-sim     # Stage 3: Safe lab replay (CSV or PCAP)
+        python main.py --detect-live    # Stage 3: Live network sniffing (Npcap/libpcap)
+        python main.py --all            # Run Stages 1 -> 2 -> 3 demo end-to-end
+"""
 
 from __future__ import annotations
 

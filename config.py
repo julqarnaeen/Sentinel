@@ -1,4 +1,13 @@
-"""Central configuration for Sentinels Real-Time Network Intrusion Detection System (NIDS)."""
+"""
+config.py — Central Configuration for Sentinels NIDS
+====================================================
+Role in Architecture:
+    Single source of truth for every other module in the project. Keeping all
+    directory paths, network feature names, dataset mappings, and ML
+    hyperparameters in one place ensures that offline training (CICIDS2017 CSVs)
+    and real-time detection (Scapy live packets / simulation replay) always agree
+    on the exact same 15-feature schema and model artifact locations.
+"""
 
 import os
 from pathlib import Path
@@ -38,6 +47,7 @@ PCA_PLOT_PATH: Path = LOGS_DIR / "pca_clusters.png"
 CONFUSION_MATRIX_PATH: Path = LOGS_DIR / "confusion_matrix.png"
 FEATURE_IMPORTANCE_PATH: Path = LOGS_DIR / "feature_importance.png"
 EVALUATION_METRICS_PATH: Path = LOGS_DIR / "evaluation_metrics.json"
+CLUSTERING_METRICS_PATH: Path = LOGS_DIR / "clustering_metrics.json"
 
 # ---------------------------------------------------------------------------
 # Network Capture & Real-Time Engine Settings

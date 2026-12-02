@@ -1,4 +1,30 @@
-"""Real-Time NIDS Detection Engine, Hybrid Alert Fusion, CSV/Log Writer, and Rich Dashboard."""
+"""
+realtime_detector.py — Stage 3B: Real-Time Hybrid NIDS Engine & Alert Logger
+============================================================================
+Role in Architecture:
+    Runs both trained ML engines in parallel on every incoming network flow
+    (whether replayed from CSV/PCAP in `--detect-sim` or sniffed live via
+    Scapy in `--detect-live`) and turns raw predictions into actionable alerts.
+
+Hybrid Decision Fusion:
+    1. Scale the incoming 15-feature flow using the saved `StandardScaler`.
+    2. Unsupervised Engine:
+         - K-Means assigns the flow to a behavioral cluster (with risk tier).
+         - Isolation Forest outputs an anomaly flag & continuous anomaly score.
+    3. Supervised Engine:
+         - Random Forest predicts the attack class (`Benign`, `DDoS`,
+           `PortScan`, `BruteForce`) and its confidence probability.
+    4. Fusion Verdict:
+         - Attack class + Isolation Forest anomaly -> CRITICAL / HIGH confirmed alert.
+         - Attack class alone -> HIGH / MEDIUM signature alert.
+         - Benign class + strong Isolation Forest outlier -> MEDIUM "Zero-Day /
+           Unknown Anomaly" alert (demonstrating why unsupervised ML matters!).
+         - Otherwise -> NORMAL (`Benign`).
+
+Outputs:
+    - Color-coded real-time `rich` CLI dashboard (with non-TTY fallback).
+    - Persistent incident logs in `logs/alerts.csv` and `logs/alerts.log`.
+"""
 
 from __future__ import annotations
 
@@ -105,7 +131,7 @@ class SentinelDetector:
                 writer = csv.writer(fh)
                 writer.writerow(ALERT_CSV_HEADERS)
 
-    def analyze_flow(self, flow: Dict[str, Any]) -> DetectionResult:
+    def analyze_flow(self, flow: Dict[str, Any], log_alert: bool = True) -> DetectionResult:
         """Scale a single flow and run both unsupervised and supervised engines."""
         feature_row = {col: float(flow.get(col, 0.0)) for col in config.FEATURE_COLUMNS}
         raw_df = pd.DataFrame([feature_row], columns=config.FEATURE_COLUMNS)
@@ -168,7 +194,7 @@ class SentinelDetector:
             ground_truth=str(flow.get(config.LABEL_COLUMN, "")),
         )
 
-        if result.severity != "NORMAL":
+        if log_alert and result.severity != "NORMAL":
             self._log_alert(result)
 
         return result

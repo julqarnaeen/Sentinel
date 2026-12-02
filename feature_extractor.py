@@ -1,4 +1,23 @@
-"""Live packet-to-flow feature extractor using Scapy and sliding time windows for Sentinels NIDS."""
+"""
+feature_extractor.py — Stage 3A: Live Packet-to-Flow Feature Extractor
+======================================================================
+Role in Architecture:
+    Bridges raw packet capture (Scapy live sniffing or offline `.pcap` files)
+    and the ML models, which expect tabular *flow-level* statistics rather than
+    individual packets.
+
+How Sliding-Window Flow Aggregation Works:
+    - Each captured IP packet is parsed into a lightweight `PacketRecord`.
+    - Packets sharing `(src_ip, dst_ip, dst_port, protocol)` are grouped into a
+      `_FlowBucket`. Reverse reply packets `(dst_ip, src_ip, src_port, protocol)`
+      match the same bucket so both `total_fwd_packets` and `total_bwd_packets`
+      are tracked accurately.
+    - Once a flow's sliding window (`FLOW_WINDOW_SECONDS`, default 3s) elapses,
+      the bucket is flushed and summarized into the exact 15 canonical features
+      (durations & inter-arrival times in microseconds to match CICIDS2017).
+    - Scapy is imported lazily so offline training and CSV simulation work even
+      on machines without Npcap/libpcap installed.
+"""
 
 from __future__ import annotations
 
@@ -205,6 +224,8 @@ def scapy_packet_to_record(packet: Any) -> Optional[PacketRecord]:
         protocol = config.PROTOCOL_MAP["TCP"]
         src_port = int(tcp.sport)
         dst_port = int(tcp.dport)
+        # Decode standard RFC 793 TCP control flag bitmask:
+        # FIN=0x01, SYN=0x02, RST=0x04, PSH=0x08, ACK=0x10
         flags = int(tcp.flags)
         fin = 1 if (flags & 0x01) else 0
         syn = 1 if (flags & 0x02) else 0

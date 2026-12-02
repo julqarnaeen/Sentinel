@@ -1,4 +1,24 @@
-"""Supervised Attack Classification Engine (Random Forest + Metrics + Confusion Matrix) for Sentinels NIDS."""
+"""
+train_classifier.py — Stage 2B: Supervised Attack Classification Engine
+=======================================================================
+Role in Architecture:
+    Classifies incoming network flows into specific known threat categories:
+    `Benign`, `DDoS`, `PortScan`, and `BruteForce`.
+
+Why Random Forest?
+    - Handles nonlinear interactions between ports, TCP flags, and packet rates
+      naturally (e.g., high SYN + short duration -> PortScan vs high SYN + huge
+      forward packet volume -> DDoS).
+    - Provides calibrated class probabilities (`predict_proba`) used by the
+      real-time detector to score confidence and trigger severity levels.
+    - Exposes feature importances so we can explain *which* network behaviors
+      drive intrusion decisions during lab evaluations.
+
+Outputs:
+    - models/rf_classifier.joblib
+    - logs/confusion_matrix.png & logs/feature_importance.png
+    - logs/evaluation_metrics.json
+"""
 
 from __future__ import annotations
 

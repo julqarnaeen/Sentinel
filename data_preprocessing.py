@@ -1,4 +1,23 @@
-"""Data cleaning, dataset generation fallback, feature preparation, and scaling for Sentinels NIDS."""
+"""
+data_preprocessing.py — Stage 1: Data Cleaning, Preparation & Scaling
+=====================================================================
+Role in Architecture:
+    Prepares labeled network flow data for both ML engines.
+
+Pipeline Steps:
+    1. Discover raw CSVs in `data/raw/` (e.g., CICIDS2017 captures). If none are
+       present yet, generate a realistic CICIDS2017-formatted synthetic dataset
+       so the project can be trained and demonstrated safely in any lab.
+    2. Normalize messy column headers (CICIDS2017 includes leading spaces) and
+       map raw attack labels (e.g., FTP-Patator, SSH-Patator) into Sentinels'
+       4 unified classes: Benign, DDoS, PortScan, BruteForce.
+    3. Clean NaN, +/-Inf, and negative timing artifacts, then cap extreme class
+       imbalance so no single class dominates training.
+    4. Perform a stratified 80/20 train/test split and fit `StandardScaler` ONLY
+       on the training fold to prevent data leakage into the test evaluation.
+    5. Persist scaled train/test CSVs, the fitted scaler (`models/scaler.joblib`),
+       and an unscaled `simulation_traffic.csv` for realistic `--detect-sim` runs.
+"""
 
 from __future__ import annotations
 
@@ -28,6 +47,8 @@ def _generate_class_flows(
 ) -> pd.DataFrame:
     """Generate realistic network flow feature distributions modeled after CICIDS2017."""
     if label == "Benign":
+        # Benign traffic: standard web/DNS/mail ports, balanced forward & backward
+        # packets, varied payload sizes, and normal TCP handshake/teardown flags.
         ports = rng.choice(
             [80, 443, 53, 22, 8080, 123, 587, 993, 3306],
             size=n_samples,
@@ -57,6 +78,8 @@ def _generate_class_flows(
         packet_iat_mean = flow_duration / np.maximum(total_pkts - 1, 1)
 
     elif label == "DDoS":
+        # DDoS flood: targets web/DNS services with extreme forward packet volume,
+        # minimal backward replies, tiny inter-arrival times, and heavy SYN bursts.
         ports = rng.choice([80, 443, 53, 8080], size=n_samples, p=[0.50, 0.30, 0.12, 0.08])
         protocol = np.where(ports == 53, rng.choice([17, 6], size=n_samples, p=[0.7, 0.3]), 6)
         flow_duration = rng.lognormal(mean=10.2, sigma=1.4, size=n_samples)
@@ -79,7 +102,8 @@ def _generate_class_flows(
         packet_iat_mean = np.clip(flow_duration / np.maximum(total_pkts * rng.uniform(2.0, 5.0, size=n_samples), 1), 1.0, 5e4)
 
     elif label == "PortScan":
-        # Sweeps common and ephemeral ports rapidly
+        # PortScan reconnaissance: probes many destination ports in milliseconds
+        # using tiny 1–3 packet flows characterized by SYN probes and RST replies.
         common_scan_ports = rng.choice(
             [21, 22, 23, 25, 53, 80, 110, 139, 143, 443, 445, 1433, 3306, 3389, 8080],
             size=n_samples,
@@ -107,6 +131,8 @@ def _generate_class_flows(
         packet_iat_mean = flow_duration / np.maximum(total_pkts, 1)
 
     elif label == "BruteForce":
+        # BruteForce credential stuffing: sustained TCP sessions to SSH/FTP/RDP
+        # with repeated small login exchanges (high ACK + PSH flag counts).
         ports = rng.choice([22, 21, 3389, 23, 80], size=n_samples, p=[0.46, 0.32, 0.12, 0.06, 0.04])
         protocol = np.full(n_samples, 6, dtype=int)
         flow_duration = rng.lognormal(mean=14.6, sigma=0.95, size=n_samples)

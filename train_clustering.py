@@ -1,4 +1,24 @@
-"""Unsupervised Anomaly Clustering Engine (K-Means + Isolation Forest + PCA plots) for Sentinels NIDS."""
+"""
+train_clustering.py — Stage 2A: Unsupervised Anomaly Clustering Engine
+======================================================================
+Role in Architecture:
+    Detects unusual traffic patterns and potential zero-day threats without
+    relying solely on known attack signatures.
+
+Two Complementary Unsupervised Models:
+    1. K-Means (k=4): Groups all scaled traffic flows into natural behavioral
+       clusters strictly without using labels during fitting. Afterwards, we
+       inspect each cluster's traffic breakdown (post-hoc profiling) to assign
+       each cluster a risk tier (LOW / MEDIUM / HIGH) for the real-time engine.
+    2. Isolation Forest: Trained specifically on the *Benign* traffic baseline
+       (novelty/anomaly detection mode) so volumetric floods, port sweeps, or
+       previously unseen zero-day traffic receive negative anomaly scores.
+
+Outputs:
+    - models/kmeans.joblib, models/isolation_forest.joblib, models/cluster_profiles.json
+    - logs/pca_clusters.png (2D PCA visualization of clusters & anomalies)
+    - logs/clustering_metrics.json (Silhouette Score & anomaly detection rates)
+"""
 
 from __future__ import annotations
 
@@ -285,12 +305,16 @@ def run_clustering_training() -> Dict[str, Any]:
     console.print(f"[green]Saved Cluster Profiles:[/green]       {config.CLUSTER_PROFILES_PATH}")
     console.print(f"[green]Saved 2D PCA cluster plot:[/green]    {config.PCA_PLOT_PATH}")
 
-    return {
+    metrics_payload = {
         "silhouette_score": round(sil_score, 4),
         "isolation_forest_attack_recall": round(attack_detect_rate, 4),
         "isolation_forest_benign_fpr": round(benign_fp_rate, 4),
         "cluster_profiles": cluster_profiles,
     }
+    with open(config.CLUSTERING_METRICS_PATH, "w", encoding="utf-8") as fh:
+        json.dump(metrics_payload, fh, indent=2)
+
+    return metrics_payload
 
 
 if __name__ == "__main__":
