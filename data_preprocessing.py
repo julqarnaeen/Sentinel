@@ -30,7 +30,8 @@ import pandas as pd
 from rich.console import Console
 from rich.table import Table
 from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import FunctionTransformer, StandardScaler
 
 import config
 
@@ -215,13 +216,15 @@ def generate_synthetic_dataset(
 # ---------------------------------------------------------------------------
 # Raw CSV Discovery & Schema Normalization
 # ---------------------------------------------------------------------------
-def _discover_raw_csvs(raw_dir: Path) -> List[Path]:
-    """Find CSV files inside raw_dir (preferring real datasets over synthetic fallback if both exist)."""
+def _discover_raw_datasets(raw_dir: Path) -> List[Path]:
+    """Find CSV or Parquet files inside raw_dir (preferring real datasets over synthetic fallback)."""
     if not raw_dir.exists():
         return []
-    all_csvs = sorted(raw_dir.glob("*.csv"))
-    external_csvs = [p for p in all_csvs if p.name != config.SYNTHETIC_DATASET_PATH.name]
-    return external_csvs if external_csvs else all_csvs
+    all_files = sorted(
+        list(raw_dir.glob("*.csv")) + list(raw_dir.glob("*.parquet"))
+    )
+    external_files = [p for p in all_files if p.name != config.SYNTHETIC_DATASET_PATH.name]
+    return external_files if external_files else all_files
 
 
 def _normalize_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
@@ -358,19 +361,22 @@ def run_preprocessing(
 
     console.rule("[bold blue]Sentinels — Stage 1: Data Preprocessing[/bold blue]")
 
-    csv_files = [] if force_synthetic else _discover_raw_csvs(source_dir)
-    if not csv_files:
+    dataset_files = [] if force_synthetic else _discover_raw_datasets(source_dir)
+    if not dataset_files:
         console.print(
-            "[yellow]No external dataset CSVs found in data/raw/. "
+            "[yellow]No external dataset CSV/Parquet files found in data/raw/. "
             "Generating realistic CICIDS2017-formatted synthetic traffic for lab use...[/yellow]"
         )
         raw_df = generate_synthetic_dataset()
     else:
-        console.print(f"[green]Loading {len(csv_files)} raw dataset file(s) from:[/green] {source_dir}")
+        console.print(f"[green]Loading {len(dataset_files)} raw dataset file(s) from:[/green] {source_dir}")
         frames = []
-        for path in csv_files:
+        for path in dataset_files:
             console.print(f"  • Reading [bold]{path.name}[/bold]...")
-            frames.append(pd.read_csv(path, low_memory=False))
+            if path.suffix.lower() == ".parquet":
+                frames.append(pd.read_parquet(path))
+            else:
+                frames.append(pd.read_csv(path, low_memory=False))
         raw_df = pd.concat(frames, ignore_index=True)
 
     cleaned_df = _normalize_dataframe(raw_df)
@@ -414,8 +420,16 @@ def run_preprocessing(
     sim_df = _attach_simulation_metadata(sim_raw_df.reset_index(drop=True), seed=config.RANDOM_STATE)
     sim_df.to_csv(config.SIMULATION_DATA_PATH, index=False)
 
-    # Fit StandardScaler strictly on training data to avoid data leakage
-    scaler = StandardScaler()
+    # Fit log1p + StandardScaler strictly on training data to avoid data leakage.
+    # Heavy-tailed network metrics (Flow Bytes/s, Flow Duration, IAT) span 8+ orders of
+    # magnitude in CICIDS2017; log1p compression prevents single extreme outliers from
+    # dominating Euclidean distances in K-Means and Isolation Forest.
+    scaler = Pipeline(
+        steps=[
+            ("log1p", FunctionTransformer(np.log1p, feature_names_out="one-to-one")),
+            ("scaler", StandardScaler()),
+        ]
+    )
     X_train_scaled = pd.DataFrame(
         scaler.fit_transform(X_train_raw),
         columns=config.FEATURE_COLUMNS,

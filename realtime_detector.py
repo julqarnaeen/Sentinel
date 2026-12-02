@@ -133,7 +133,7 @@ class SentinelDetector:
 
     def analyze_flow(self, flow: Dict[str, Any], log_alert: bool = True) -> DetectionResult:
         """Scale a single flow and run both unsupervised and supervised engines."""
-        feature_row = {col: float(flow.get(col, 0.0)) for col in config.FEATURE_COLUMNS}
+        feature_row = {col: max(0.0, float(flow.get(col, 0.0))) for col in config.FEATURE_COLUMNS}
         raw_df = pd.DataFrame([feature_row], columns=config.FEATURE_COLUMNS)
 
         scaled_array = self.scaler.transform(raw_df)

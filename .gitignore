@@ -6,8 +6,9 @@ __pycache__/
 venv/
 env/
 
-# Large raw datasets (CICIDS2017 CSVs)
+# Large raw datasets (CICIDS2017 CSVs / Parquets)
 data/raw/*.csv
+data/raw/*.parquet
 data/raw/*.pcap
 data/processed/*.csv
 
