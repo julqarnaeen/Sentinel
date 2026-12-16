@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Deque, Dict, Optional
 
 import joblib
+import numpy as np
 import pandas as pd
 from rich.console import Console
 from rich.layout import Layout
@@ -47,6 +48,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 import config
+from data_preprocessing import _normalize_dataframe, read_raw_dataset_file
 from feature_extractor import LivePacketSniffer, extract_flows_from_pcap
 
 console = Console()
@@ -387,6 +389,43 @@ def _print_final_summary(state: _DashboardState) -> None:
 # ---------------------------------------------------------------------------
 # Entry Functions: Simulation Replay & Live Sniffing
 # ---------------------------------------------------------------------------
+def load_replay_csv(csv_path: Path) -> pd.DataFrame:
+    """Load flows to replay from a CSV, accepting Sentinels files and raw CICIDS2017 exports.
+
+    Sentinels' own files (e.g. simulation_traffic.csv) already use the 15 canonical
+    column names. A raw CICIDS2017 CSV uses names like " Destination Port", which the
+    detector would not find (every feature would silently become 0), so such files
+    go through the same cleaning as training data. Rows with empty or infinite
+    feature values are dropped instead of being scored as zeros.
+    Raises ValueError if the file cannot be mapped to the 15 features.
+    """
+    df = read_raw_dataset_file(csv_path)
+    if any(col not in df.columns for col in config.FEATURE_COLUMNS):
+        # Labels are optional for replay (real captured traffic has none). The cleaning
+        # function needs a label column, so unlabelled files get a temporary one that
+        # is blanked again afterwards.
+        has_label = any(
+            config.COLUMN_ALIASES.get(str(col).strip().lower()) == config.LABEL_COLUMN for col in df.columns
+        )
+        if not has_label:
+            df = df.assign(**{config.LABEL_COLUMN: "benign"})
+        try:
+            df = _normalize_dataframe(df)
+        except ValueError as exc:
+            raise ValueError(f"{csv_path.name} cannot be replayed: {exc}") from exc
+        if not has_label:
+            df[config.LABEL_COLUMN] = ""
+
+    features = df[config.FEATURE_COLUMNS].apply(pd.to_numeric, errors="coerce")
+    bad_rows = ~np.isfinite(features).all(axis=1)
+    if bad_rows.any():
+        console.print(f"[yellow]Skipping {int(bad_rows.sum()):,} row(s) with empty or infinite feature values.[/yellow]")
+        df = df[~bad_rows]
+    if df.empty:
+        raise ValueError(f"{csv_path.name} contains no usable flows to replay.")
+    return df.reset_index(drop=True)
+
+
 def run_simulation(
     csv_path: Optional[Path] = None,
     pcap_path: Optional[Path] = None,
@@ -416,7 +455,7 @@ def run_simulation(
             raise FileNotFoundError(
                 f"Simulation dataset not found at {source_csv}. Run `python main.py --preprocess` first."
             )
-        sim_df = pd.read_csv(source_csv)
+        sim_df = load_replay_csv(source_csv)
         flows = sim_df.to_dict(orient="records")
         mode_label = f"CSV Simulation ({source_csv.name})"
 

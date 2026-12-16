@@ -61,6 +61,8 @@ from data_preprocessing import (
     _discover_raw_datasets,
     _normalize_dataframe,
     generate_synthetic_dataset,
+    has_external_datasets,
+    read_raw_dataset_file,
 )
 
 console = Console()
@@ -106,10 +108,7 @@ def load_clean_dataset(raw_dir: Optional[Path] = None, force_synthetic: bool = F
         frames = []
         for path in dataset_files:
             console.print(f"  • Reading [bold]{path.name}[/bold]...")
-            if path.suffix.lower() == ".parquet":
-                frames.append(pd.read_parquet(path))
-            else:
-                frames.append(pd.read_csv(path, low_memory=False))
+            frames.append(read_raw_dataset_file(path))
         raw_df = pd.concat(frames, ignore_index=True)
     return _normalize_dataframe(raw_df)
 
@@ -288,7 +287,8 @@ def run_ablation_cv(
     started = time.time()
     clean_df = load_clean_dataset(raw_dir, force_synthetic)
     # Recorded in the report so results from synthetic data are never mistaken for real ones
-    using_real = bool(_discover_raw_datasets(raw_dir or config.RAW_DATA_DIR)) and not force_synthetic
+    # (the generated synthetic CSV in data/raw/ does not count as real data)
+    using_real = has_external_datasets(raw_dir) and not force_synthetic
     variants = build_dataset_variants(clean_df, seed)
 
     results: Dict[str, object] = {

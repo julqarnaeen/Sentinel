@@ -277,3 +277,168 @@ def test_zero_day_experiment_runs_on_synthetic_data(tmp_path):
         # A model trained without the attack can never predict that class
         assert attack not in r["rf_predicted_as"]
         assert 0.0 <= r["benign_false_alarm"]["mean"] <= 1.0
+
+
+# ---------------------------------------------------------------------------
+# 8. Regression Tests for Fixed Bugs
+# ---------------------------------------------------------------------------
+def test_preprocessing_removes_models_built_on_old_scaler(tmp_path, monkeypatch):
+    """A new scaler makes old models invalid, so invalidate_trained_models deletes them."""
+    from data_preprocessing import invalidate_trained_models
+
+    # Point every model path at a temporary folder so real models are never touched
+    names = ("KMEANS_MODEL_PATH", "ISOLATION_FOREST_PATH", "RF_CLASSIFIER_PATH", "CLUSTER_PROFILES_PATH")
+    for name in names:
+        fake = tmp_path / getattr(config, name).name
+        fake.write_text("old model")
+        monkeypatch.setattr(config, name, fake)
+
+    removed = invalidate_trained_models()
+    assert len(removed) == 4
+    assert not any(getattr(config, name).exists() for name in names)
+
+
+def test_cp1252_web_attack_label_is_read(tmp_path):
+    """The CICIDS2017 web-attack CSV contains byte 0x96 (not UTF-8); it must load and map to BruteForce."""
+    from data_preprocessing import read_raw_dataset_file
+
+    header = (
+        " Destination Port, Flow Duration, Total Fwd Packets, Total Backward Packets,"
+        " Packet Length Mean, Packet Length Std,Flow Bytes/s, Flow Packets/s, SYN Flag Count,"
+        " ACK Flag Count, RST Flag Count, FIN Flag Count, PSH Flag Count, Flow IAT Mean, Label\n"
+    )
+    row = "80,5000,4,3,120.0,30.0,1000.0,10.0,1,3,0,1,1,800.0,Web Attack \u2013 Brute Force\n"  # en dash -> byte 0x96
+    path = tmp_path / "Thursday-WebAttacks.csv"
+    path.write_bytes((header + row).encode("cp1252"))
+
+    cleaned = _normalize_dataframe(read_raw_dataset_file(path))
+    assert list(cleaned[config.LABEL_COLUMN]) == ["BruteForce"]
+
+
+def test_synthetic_file_does_not_count_as_real_data(tmp_path):
+    """Experiment reports must not call synthetic results CICIDS2017 results."""
+    from data_preprocessing import has_external_datasets
+
+    (tmp_path / config.SYNTHETIC_DATASET_PATH.name).write_text("x")
+    assert has_external_datasets(tmp_path) is False
+    (tmp_path / "Friday-WorkingHours-Afternoon-DDos.pcap_ISCX.csv").write_text("x")
+    assert has_external_datasets(tmp_path) is True
+
+
+def test_zero_day_skips_attack_classes_missing_from_data(tmp_path):
+    """With no BruteForce flows in the data, the zero-day test runs on the other attacks instead of crashing."""
+    from data_preprocessing import generate_synthetic_dataset
+    from experiment_zero_day import run_zero_day_experiment
+
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    df = generate_synthetic_dataset(output_path=tmp_path / "all.csv")
+    df[df[config.LABEL_COLUMN] != "BruteForce"].to_csv(raw_dir / "no_bruteforce.csv", index=False)
+
+    results = run_zero_day_experiment(
+        raw_dir=raw_dir,
+        n_folds=2,
+        n_estimators=10,
+        feature_sets=["all_features"],
+        output_json=tmp_path / "z.json",
+        output_md=tmp_path / "z.md",
+    )
+    assert set(results["feature_sets"]["all_features"]) == {"DDoS", "PortScan"}
+
+
+def test_flow_handler_error_does_not_stop_capture():
+    """If processing one flow fails, the sniffer reports it and keeps delivering later flows."""
+    from feature_extractor import LivePacketSniffer
+
+    delivered = []
+
+    def handler(flow):
+        if flow["n"] == 1:
+            raise PermissionError("alerts.csv is locked")
+        delivered.append(flow["n"])
+
+    sniffer = LivePacketSniffer(on_flow=handler)
+    sniffer._emit([{"n": 0}, {"n": 1}, {"n": 2}])
+    assert delivered == [0, 2]
+    assert sniffer.callback_errors == 1
+
+
+def test_replay_csv_accepts_raw_cicids_headers_and_drops_bad_rows(tmp_path):
+    """--csv with a raw CICIDS2017 export must map its columns instead of scoring all-zero flows."""
+    from realtime_detector import load_replay_csv
+
+    raw = pd.DataFrame(
+        {
+            " Destination Port": [80, 22],
+            " Flow Duration": [12000, 2400000],
+            " Total Fwd Packets": [10, 25],
+            " Total Backward Packets": [8, 28],
+            " Packet Length Mean": [400.0, 150.0],
+            " Packet Length Std": [210.0, 110.0],
+            "Flow Bytes/s": [50000.0, np.inf],
+            " Flow Packets/s": [150.0, 22.0],
+            " SYN Flag Count": [1, 1],
+            " ACK Flag Count": [15, 45],
+            " RST Flag Count": [0, 0],
+            " FIN Flag Count": [2, 2],
+            " PSH Flag Count": [6, 24],
+            " Flow IAT Mean": [1200.0, 45000.0],
+            " Label": ["BENIGN", "SSH-Patator"],
+        }
+    )
+    path = tmp_path / "raw_cicids.csv"
+    raw.to_csv(path, index=False)
+
+    flows = load_replay_csv(path)
+    assert len(flows) == 1  # the row with Infinity is dropped
+    assert flows.loc[0, "destination_port"] == 80.0
+    assert flows.loc[0, "total_fwd_packets"] == 10.0
+
+    # Real captured traffic has no labels: an unlabelled raw export must replay too
+    unlabelled = tmp_path / "unlabelled.csv"
+    raw.drop(columns=[" Label"]).to_csv(unlabelled, index=False)
+    flows_unlabelled = load_replay_csv(unlabelled)
+    assert len(flows_unlabelled) == 1
+    assert flows_unlabelled.loc[0, config.LABEL_COLUMN] == ""
+
+    junk = tmp_path / "junk.csv"
+    pd.DataFrame({"a": [1]}).to_csv(junk, index=False)
+    with pytest.raises(ValueError):
+        load_replay_csv(junk)
+
+
+@pytest.mark.parametrize(
+    "name, ok",
+    [
+        ("Friday.csv", True),
+        ("data.parquet", True),
+        ("../../logs/alerts.csv", True),   # folders are stripped -> saved as data/raw/alerts.csv
+        ("..\\..\\evil.csv", True),        # Windows-style folders too
+        ("notes.txt", False),
+        ("..", False),
+    ],
+)
+def test_upload_names_stay_inside_raw_dir(name, ok):
+    """Uploaded files are always saved directly in data/raw/, whatever name the browser sends."""
+    from data_preprocessing import safe_raw_upload_path
+
+    if ok:
+        dest = safe_raw_upload_path(name)
+        assert dest.parent == config.RAW_DATA_DIR.resolve()
+    else:
+        with pytest.raises(ValueError):
+            safe_raw_upload_path(name)
+
+
+@pytest.mark.parametrize("dash", ["–", "�", "-"])
+def test_web_attack_label_dash_variants(dash):
+    """However the dash was stored (en dash, U+FFFD after a lossy conversion, hyphen), the label maps."""
+    row = {
+        " Destination Port": [80], " Flow Duration": [5000], " Total Fwd Packets": [4],
+        " Total Backward Packets": [3], " Packet Length Mean": [120.0], " Packet Length Std": [30.0],
+        "Flow Bytes/s": [1000.0], " Flow Packets/s": [10.0], " SYN Flag Count": [1],
+        " ACK Flag Count": [3], " RST Flag Count": [0], " FIN Flag Count": [1],
+        " PSH Flag Count": [1], " Flow IAT Mean": [800.0], " Label": [f"Web Attack {dash} Brute Force"],
+    }
+    cleaned = _normalize_dataframe(pd.DataFrame(row))
+    assert list(cleaned[config.LABEL_COLUMN]) == ["BruteForce"]

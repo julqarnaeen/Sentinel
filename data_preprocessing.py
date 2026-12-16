@@ -241,6 +241,65 @@ def _discover_raw_datasets(raw_dir: Path) -> List[Path]:
     return external_files if external_files else all_files
 
 
+def has_external_datasets(raw_dir: Optional[Path] = None) -> bool:
+    """True when raw_dir holds a real dataset file, not just the generated synthetic one."""
+    source_dir = raw_dir if raw_dir is not None else config.RAW_DATA_DIR
+    return any(p.name != config.SYNTHETIC_DATASET_PATH.name for p in _discover_raw_datasets(source_dir))
+
+
+def read_raw_dataset_file(path: Path) -> pd.DataFrame:
+    """Read one raw CSV or Parquet dataset file.
+
+    Most CICIDS2017 CSVs are plain UTF-8, but the Thursday web-attack file stores the
+    dash in "Web Attack – Brute Force" as the Windows-1252 byte 0x96, which is not
+    valid UTF-8. Such files are re-read as Latin-1, which decodes every byte; the
+    dash then becomes the character U+0096, the spelling config.RAW_LABEL_MAPPING expects.
+    """
+    if path.suffix.lower() == ".parquet":
+        return pd.read_parquet(path)
+    try:
+        return pd.read_csv(path, low_memory=False)
+    except UnicodeDecodeError:
+        return pd.read_csv(path, low_memory=False, encoding="latin-1")
+
+
+def safe_raw_upload_path(filename: str) -> Path:
+    """Return where an uploaded dataset file may be saved: always directly inside data/raw/.
+
+    The name comes from the user's browser, so any folder part is stripped
+    ("../../x.csv" -> "x.csv"), and only .csv / .parquet names are accepted.
+    Raises ValueError for anything else.
+    """
+    name = Path(str(filename).replace("\\", "/")).name
+    if not name or name in {".", ".."} or Path(name).suffix.lower() not in {".csv", ".parquet"}:
+        raise ValueError(f"Not an accepted dataset file name: {filename!r}")
+    dest = (config.RAW_DATA_DIR / name).resolve()
+    if dest.parent != config.RAW_DATA_DIR.resolve():
+        raise ValueError(f"Not an accepted dataset file name: {filename!r}")
+    return dest
+
+
+def invalidate_trained_models() -> List[Path]:
+    """Delete trained model files that were built on top of an older scaler.
+
+    The K-Means, Isolation Forest and Random Forest models only make sense together
+    with the exact scaler they were trained on. When preprocessing fits a new scaler,
+    keeping the old models would make the detector silently give wrong answers, so
+    they are removed and must be retrained. Returns the files that were deleted.
+    """
+    removed = []
+    for path in (
+        config.KMEANS_MODEL_PATH,
+        config.ISOLATION_FOREST_PATH,
+        config.RF_CLASSIFIER_PATH,
+        config.CLUSTER_PROFILES_PATH,
+    ):
+        if path.exists():
+            path.unlink()
+            removed.append(path)
+    return removed
+
+
 def _normalize_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
     """Map raw CSV columns (CICIDS2017 or custom) into Sentinels' 15-feature canonical schema."""
     # Step 1: rename columns. CICIDS2017 headers have leading spaces and mixed case
@@ -276,9 +335,13 @@ def _normalize_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
 
     # Step 3: map raw labels (e.g. "SSH-Patator") to the 4 classes; labels that are not
     # in RAW_LABEL_MAPPING become NaN and those rows are dropped.
+    # The dash in "Web Attack – Brute Force" arrives differently depending on how the
+    # file was saved or converted: Windows-1252 byte 0x96 (read as U+0096), a real
+    # en/em dash, or the replacement character U+FFFD. All become a plain hyphen.
     df[config.LABEL_COLUMN] = (
         df[config.LABEL_COLUMN]
         .astype(str)
+        .str.replace("[\u0096\u2013\u2014\ufffd]", "-", regex=True)
         .str.strip()
         .str.lower()
         .map(config.RAW_LABEL_MAPPING)
@@ -407,10 +470,7 @@ def run_preprocessing(
         frames = []
         for path in dataset_files:
             console.print(f"  • Reading [bold]{path.name}[/bold]...")
-            if path.suffix.lower() == ".parquet":
-                frames.append(pd.read_parquet(path))
-            else:
-                frames.append(pd.read_csv(path, low_memory=False))
+            frames.append(read_raw_dataset_file(path))
         raw_df = pd.concat(frames, ignore_index=True)
 
     cleaned_df = _normalize_dataframe(raw_df)
@@ -484,11 +544,19 @@ def run_preprocessing(
     train_df.to_csv(config.TRAIN_DATA_PATH, index=False)
     test_df.to_csv(config.TEST_DATA_PATH, index=False)
     joblib.dump(scaler, config.SCALER_PATH)
+    # The old models were trained with the previous scaler, so they are no longer valid
+    stale_models = invalidate_trained_models()
 
     console.print(f"[green]Saved scaled train set:[/green] {config.TRAIN_DATA_PATH} ({len(train_df):,} rows)")
     console.print(f"[green]Saved scaled test set:[/green]  {config.TEST_DATA_PATH} ({len(test_df):,} rows)")
     console.print(f"[green]Saved simulation data:[/green]  {config.SIMULATION_DATA_PATH} ({len(sim_df):,} rows)")
     console.print(f"[green]Saved StandardScaler:[/green]   {config.SCALER_PATH}")
+    if stale_models:
+        console.print(
+            "[yellow]Removed models trained with the previous scaler "
+            f"({', '.join(p.name for p in stale_models)}). "
+            "Run `python main.py --train` before detecting.[/yellow]"
+        )
 
     return train_df, test_df, scaler
 
