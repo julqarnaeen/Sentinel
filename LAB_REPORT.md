@@ -110,18 +110,43 @@ The top discriminative flow features on CICIDS2017 were `destination_port` (`0.2
 
 ![Random Forest Feature Importances](logs/feature_importance.png)
 
+### 4.5 Robustness Check: Port Ablation & 5-Fold Cross-Validation
+The results above come from a single random 80/20 split, and the most important feature is the destination port. In CICIDS2017 the port almost identifies the class by itself: **128,022 of 128,025 DDoS flows target port 80**, and **every BruteForce flow targets port 21 or 22**. A model that memorises ports would score well here but fail against an attacker who simply uses a different port. We therefore ran an ablation experiment (`python main.py --ablation`, code in `experiment_ablation_cv.py`):
+
+- **Stratified 5-fold cross-validation** instead of one split, reported as mean ± standard deviation. The log1p + StandardScaler step is refitted inside every fold on that fold's training data only.
+- **Four feature sets:** all 15 features; without `destination_port`; without `destination_port` and `protocol` (CICIDS2017 has no protocol column, so `protocol` is inferred *from the port* and leaks the same information); and the port features alone.
+- **Two dataset versions:** the original balanced data (58,832 flows, of which **13.7% are exact duplicate rows**) and a deduplicated version (52,406 flows), because identical rows can fall on both sides of a split and inflate scores.
+
+| Feature set | Original data: Accuracy | Original: Macro F1 | Deduplicated: Accuracy | Deduplicated: Macro F1 |
+| :--- | ---: | ---: | ---: | ---: |
+| All 15 features | 99.90% ± 0.03 | 0.9991 ± 0.0003 | 99.90% ± 0.02 | 0.9990 ± 0.0002 |
+| Without port | 98.39% ± 0.13 | 0.9836 ± 0.0014 | 99.51% ± 0.08 | 0.9940 ± 0.0009 |
+| Without port & protocol | 98.40% ± 0.14 | 0.9837 ± 0.0014 | 99.51% ± 0.07 | 0.9939 ± 0.0009 |
+| Port & protocol only | 96.03% ± 0.30 | 0.9603 ± 0.0030 | 95.46% ± 0.21 | 0.9584 ± 0.0020 |
+
+Per-class F1 without port & protocol (original data): Benign `0.968`, DDoS `0.999`, PortScan `1.000`, BruteForce `0.968`. Full per-class tables are written to `logs/ablation_cv_report.md`.
+
+**Findings:**
+1. **The single-split result is stable.** Cross-validation gives 99.90% ± 0.03, consistent with the 99.87% reported in Section 4.3.
+2. **The port is a strong shortcut.** The port alone already reaches 96% accuracy, so most of the headline score could be achieved without looking at traffic behaviour at all.
+3. **The behavioural features still work without it.** With port and protocol removed, accuracy stays at 98.4% (99.5% on deduplicated data). DDoS and PortScan are unaffected (F1 ≥ 0.998): they are recognised from flow volume, packet sizes and flag patterns, not from the port.
+4. **The loss is concentrated in Benign vs BruteForce, and has a concrete cause.** Without the port, **2,962 BruteForce flows (21% of the class) have feature vectors identical to Benign flows**. These are short, repeated login connections, and no classifier can separate identical inputs. Deduplication collapses most of these copies, which is why the port-free model scores higher on the deduplicated data.
+
+**Implication for deployment:** with port features, the model is likely to miss BruteForce attacks against services on non-standard ports. The port-free model is the more honest estimate of how well Sentinels recognises attack *behaviour*; distinguishing short failed logins from normal short connections would need extra features (e.g. connection counts per source over time).
+
 ---
 
 ## 5. Real-Time Engine, Testing & Reproducibility
 
 - **Hybrid Alert Fusion:** Combines Random Forest class probability, K-Means cluster risk tier, and Isolation Forest anomaly score into `NORMAL`, `MEDIUM`, `HIGH`, and `CRITICAL` verdicts logged to `logs/alerts.csv` and `logs/alerts.log`.
-- **Automated Verification (`tests/test_sentinels.py`):** All 5 `pytest` tests pass, covering CICIDS2017 header/label normalization, bidirectional `FlowAggregator` windowing, real Scapy packet parsing + `.pcap` replay, trained model inference, and CLI execution.
+- **Automated Verification (`tests/test_sentinels.py`):** 6 `pytest` tests covering CICIDS2017 header/label normalization, bidirectional `FlowAggregator` windowing, real Scapy packet parsing + `.pcap` replay, trained model inference, CLI execution, and the ablation/cross-validation experiment. The trained-model test is skipped until `--preprocess` and `--train` have been run.
 - **Reproduce End-to-End:**
   ```bash
   pip install -r requirements.txt
   python main.py --preprocess
   python main.py --train
   python main.py --detect-sim --limit 100
+  python main.py --ablation        # Section 4.5 robustness experiment
   streamlit run dashboard.py
   ```
 
@@ -129,4 +154,4 @@ The top discriminative flow features on CICIDS2017 were `destination_port` (`0.2
 
 ## 6. Conclusion
 
-Sentinels demonstrates that combining **log-scaled unsupervised clustering/anomaly detection** with a **supervised Random Forest classifier** delivers both near-perfect known-attack classification (`99.87%` accuracy on real CICIDS2017 flows) and explainable behavioral cluster/anomaly visibility in real time, while remaining lightweight enough to train and run on a standard laptop CPU.
+Sentinels demonstrates that combining **log-scaled unsupervised clustering/anomaly detection** with a **supervised Random Forest classifier** delivers both near-perfect known-attack classification (`99.87%` accuracy on real CICIDS2017 flows) and explainable behavioral cluster/anomaly visibility in real time, while remaining lightweight enough to train and run on a standard laptop CPU. Cross-validation confirms the result is stable (`99.90% ± 0.03`), and the port ablation (Section 4.5) shows that the classifier still reaches `98.4%` accuracy from traffic behaviour alone, with the remaining errors concentrated in BruteForce flows that are indistinguishable from benign connections without the port.

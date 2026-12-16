@@ -139,6 +139,7 @@ Sentinel/
 ├── feature_extractor.py    # Scapy live packet-to-flow window aggregator & PCAP reader
 ├── realtime_detector.py    # Hybrid real-time detection engine, alert logger & Rich CLI dashboard
 ├── main.py                 # Unified CLI entry point
+├── experiment_ablation_cv.py # Port ablation + stratified k-fold cross-validation experiment
 └── dashboard.py            # Dark-mode Streamlit SOC web dashboard
 ```
 
@@ -194,7 +195,14 @@ Choose any mode below:
   python main.py --detect-live
   ```
 
-### Step 4: Run Automated Tests (Optional)
+### Step 4: Run the Robustness Experiment (Optional)
+Retrains the Random Forest with and without the destination port, under stratified 5-fold cross-validation, on both the original and a deduplicated copy of the data. Takes about 2 minutes on a laptop CPU with the CICIDS2017 files in `data/raw/`.
+```bash
+python main.py --ablation
+```
+Results are saved to `logs/ablation_cv_report.md` (Markdown tables) and `logs/ablation_cv_results.json`. See Section 4.5 of `LAB_REPORT.md` for the findings.
+
+### Step 5: Run Automated Tests (Optional)
 ```bash
 python -m pytest tests/test_sentinels.py -v
 ```
@@ -218,7 +226,9 @@ Trained & evaluated on **58,832 balanced flows** from the official **CICIDS2017*
 | **Random Forest Macro F1-Score** | **`0.9987`** (Benign `0.9977` · DDoS `0.9988` · PortScan `0.9998` · BruteForce `0.9986`) |
 | **K-Means Silhouette Score (`k=4`)** | **`0.4862`** (all 4 classes separated into distinct unsupervised clusters) |
 | **Isolation Forest Benign FPR** | **`5.0%`** (baseline novelty detector for zero-day anomalies) |
-| **Automated Test Suite (`pytest`)** | **5 / 5 Passed** (`python -m pytest tests/test_sentinels.py -v`) |
+| **5-Fold CV Accuracy (all features)** | **`99.90% ± 0.03`** |
+| **5-Fold CV Accuracy without port & protocol** | **`98.40% ± 0.14`** (`99.51%` on deduplicated data; port alone gives `96.03%`) |
+| **Automated Test Suite (`pytest`)** | **6 tests** (`python -m pytest tests/test_sentinels.py -v`); the trained-model test is skipped until you run `--preprocess` and `--train` |
 
 ### ✅ Completed
 - [x] Project directory layout (`data/`, `models/`, `logs/`, `tests/`), `requirements.txt`, and `.gitignore`.
@@ -229,6 +239,7 @@ Trained & evaluated on **58,832 balanced flows** from the official **CICIDS2017*
 - [x] Hybrid real-time detection engine (`--detect-sim`, `--pcap`, `--detect-live`) with zero-day anomaly flagging, `rich` CLI dashboard, and `logs/alerts.csv` + `logs/alerts.log`.
 - [x] Scapy packet capture & `.pcap` replay verified via automated `pytest` suite (`tests/test_sentinels.py`).
 - [x] Dark-mode Streamlit SOC web dashboard (`dashboard.py` + `.streamlit/config.toml`) verified via `AppTest`.
+- [x] Port-ablation + stratified 5-fold cross-validation experiment (`experiment_ablation_cv.py`, `python main.py --ablation`).
 - [x] Ready-to-submit lab report (`LAB_REPORT.md`).
 
 ### 📝 Local Machine Prerequisite (Only for Live Sniffing Mode)

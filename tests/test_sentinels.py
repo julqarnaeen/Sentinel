@@ -205,3 +205,34 @@ def test_detector_real_inference_and_dry_run():
 def test_cli_no_args_exits_cleanly():
     """Running main.py without flags displays quick-start banner and exits 0."""
     assert cli_main([]) == 0
+
+
+# ---------------------------------------------------------------------------
+# 6. Port Ablation & Cross-Validation Experiment
+# ---------------------------------------------------------------------------
+def test_ablation_cv_runs_on_synthetic_data(tmp_path):
+    """The ablation experiment runs every feature set under k-fold CV and writes its reports."""
+    from experiment_ablation_cv import FEATURE_SETS, run_ablation_cv
+
+    out_json = tmp_path / "ablation.json"
+    out_md = tmp_path / "ablation.md"
+    results = run_ablation_cv(
+        force_synthetic=True,
+        n_folds=2,
+        n_estimators=10,
+        output_json=out_json,
+        output_md=out_md,
+    )
+
+    assert out_json.exists() and out_md.exists()
+    assert set(results["variants"]) == {"original", "deduplicated"}
+    for info in results["variants"].values():
+        assert set(info["feature_sets"]) == set(FEATURE_SETS)
+        for name, fs in info["feature_sets"].items():
+            assert len(fs["folds"]) == 2
+            assert 0.0 <= fs["macro_f1"]["mean"] <= 1.0
+            # Removed features must not appear in the trained model
+            if name.startswith("no_port"):
+                assert "destination_port" not in fs["feature_importance"]
+            if name == "no_port_no_protocol":
+                assert "protocol" not in fs["feature_importance"]
