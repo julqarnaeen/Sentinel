@@ -55,7 +55,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
 
 import config
-from data_preprocessing import _discover_raw_datasets, _balance_classes
+from data_preprocessing import _balance_classes, has_external_datasets
 from experiment_ablation_cv import FEATURE_SETS, load_clean_dataset
 
 console = Console()
@@ -172,9 +172,18 @@ def run_zero_day_experiment(
 
     clean_df = load_clean_dataset(raw_dir, force_synthetic)
     df = _balance_classes(clean_df, config.MAX_SAMPLES_PER_CLASS, seed)
-    using_real = bool(_discover_raw_datasets(raw_dir or config.RAW_DATA_DIR)) and not force_synthetic
+    # The generated synthetic CSV in data/raw/ does not count as real data
+    using_real = has_external_datasets(raw_dir) and not force_synthetic
     labels = df[config.LABEL_COLUMN].values
     feature_sets = feature_sets or ZERO_DAY_FEATURE_SETS
+    # Only attack classes present in the loaded data can be held out (e.g. the two
+    # Friday CICIDS2017 files contain no BruteForce flows); a benign baseline is required.
+    attacks = [a for a in ATTACK_CLASSES if a in set(labels)]
+    if "Benign" not in set(labels) or not attacks:
+        raise ValueError("The zero-day test needs Benign flows and at least one attack class in the data.")
+    missing = [a for a in ATTACK_CLASSES if a not in attacks]
+    if missing:
+        console.print(f"[yellow]Skipping attack classes not in the data: {', '.join(missing)}[/yellow]")
     skf = StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=seed)
     splits = list(skf.split(df, labels))
 
@@ -187,6 +196,7 @@ def run_zero_day_experiment(
             "n_estimators": n_estimators,
             "seed": seed,
             "zero_day_threshold": config.ZERO_DAY_ANOMALY_SCORE_THRESHOLD,
+            "held_out_attacks": attacks,
             "iso_contamination": config.ISOLATION_FOREST_CONTAMINATION,
         },
         "feature_sets": {},
@@ -203,9 +213,9 @@ def run_zero_day_experiment(
                                 "benign_false_alarm", "iso_auc")}
             | {f"if_detect_at_{int(f * 100)}": [] for f in TARGET_BENIGN_FPRS}
             | {f"if_false_alarm_at_{int(f * 100)}": [] for f in TARGET_BENIGN_FPRS}
-            for a in ATTACK_CLASSES
+            for a in attacks
         }
-        predicted_as: Dict[str, Dict[str, int]] = {a: {} for a in ATTACK_CLASSES}
+        predicted_as: Dict[str, Dict[str, int]] = {a: {} for a in attacks}
 
         for fold_idx, (train_idx, test_idx) in enumerate(splits, start=1):
             y_train, y_test = labels[train_idx], labels[test_idx]
@@ -214,7 +224,7 @@ def run_zero_day_experiment(
             seen_system = _HybridSystem(n_estimators, seed).fit(X.iloc[train_idx], y_train)
             seen_scores = seen_system.score(X.iloc[test_idx])
 
-            for attack in ATTACK_CLASSES:
+            for attack in attacks:
                 # Remove the held-out attack from training so it is a true zero-day
                 keep = y_train != attack
                 system = _HybridSystem(n_estimators, seed).fit(X.iloc[train_idx][keep], y_train[keep])
@@ -250,7 +260,7 @@ def run_zero_day_experiment(
             console.print(f"  fold {fold_idx}/{n_folds} done ({time.time() - started:.0f}s)")
 
         fs_result = {}
-        for attack in ATTACK_CLASSES:
+        for attack in attacks:
             fs_result[attack] = {k: _summary(v) for k, v in per_attack[attack].items()}
             total = sum(predicted_as[attack].values())
             fs_result[attack]["rf_predicted_as"] = {

@@ -29,6 +29,7 @@ detection is weaker than replaying dataset flows):
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -339,6 +340,9 @@ class LivePacketSniffer:
         self.aggregator = FlowAggregator(window_seconds=window_seconds)
         self._stop_event = threading.Event()
         self._flush_thread: Optional[threading.Thread] = None
+        # Ensures on_flow never runs in two threads at once (flusher thread vs. stop())
+        self._callback_lock = threading.Lock()
+        self.callback_errors = 0  # number of flows whose handler raised an exception
 
     def _handle_packet(self, packet: Any) -> None:
         """Scapy callback: parse one packet and add it to its flow (non-IP frames are ignored)."""
@@ -346,12 +350,25 @@ class LivePacketSniffer:
         if record is not None:
             self.aggregator.add_packet(record)
 
+    def _emit(self, flows: List[Dict[str, Any]]) -> None:
+        """Pass finished flows to `on_flow`, one at a time.
+
+        An error in the handler (e.g. alerts.csv locked by another program) is reported
+        and skipped, so one bad flow cannot stop detection for the rest of the capture.
+        """
+        with self._callback_lock:
+            for flow in flows:
+                try:
+                    self.on_flow(flow)
+                except Exception as exc:  # keep capturing whatever the handler does
+                    self.callback_errors += 1
+                    print(f"[Sentinels] Could not process a flow: {exc!r}", file=sys.stderr)
+
     def _flusher_loop(self) -> None:
         """Background thread: every 0.5 s, send flows whose window has ended to `on_flow`."""
         while not self._stop_event.is_set():
             time.sleep(0.5)
-            for flow in self.aggregator.flush_expired():
-                self.on_flow(flow)
+            self._emit(self.aggregator.flush_expired())
 
     def start(self, duration: Optional[float] = None) -> None:
         """Start sniffing packets until KeyboardInterrupt or optional duration elapses."""
@@ -384,5 +401,5 @@ class LivePacketSniffer:
         self._stop_event.set()
         if self._flush_thread is not None and self._flush_thread.is_alive():
             self._flush_thread.join(timeout=2.0)
-        for flow in self.aggregator.flush_all():
-            self.on_flow(flow)
+        # _emit takes the callback lock, so this cannot overlap a flush still in progress
+        self._emit(self.aggregator.flush_all())

@@ -26,6 +26,7 @@ How Streamlit runs this file (important for reading the code):
 
 from __future__ import annotations
 
+import html
 import json
 import time
 from collections import Counter
@@ -38,7 +39,7 @@ import pandas as pd
 import streamlit as st
 
 import config
-from data_preprocessing import run_preprocessing
+from data_preprocessing import run_preprocessing, safe_raw_upload_path
 from realtime_detector import DetectionResult, SentinelDetector
 from train_classifier import run_classifier_training
 from train_clustering import run_clustering_training
@@ -669,9 +670,12 @@ def main() -> None:
         if st.button("🔄 Run Preprocessing", width="stretch"):
             with st.spinner("Cleaning dataset, splitting 80/20 & fitting StandardScaler..."):
                 run_preprocessing()
-            # New replay data was written, so drop cached copies and redraw the page
+            # New replay data and a new scaler were written, and preprocessing deleted the
+            # models trained with the old scaler: drop every cached copy (including the
+            # loaded detector) so the page asks for retraining instead of using stale models.
             st.cache_data.clear()
-            st.toast("Preprocessing complete!", icon="✅")
+            st.cache_resource.clear()
+            st.toast("Preprocessing complete! Now click Train All ML Models.", icon="✅")
             st.rerun()
 
         if st.button("🧠 Train All ML Models", width="stretch", type="primary"):
@@ -687,17 +691,23 @@ def main() -> None:
             st.rerun()
 
         st.divider()
-        st.markdown("#### 📂 Upload CICIDS2017 CSV")
+        st.markdown("#### 📂 Upload CICIDS2017 Dataset File")
         uploaded = st.file_uploader(
-            "Drop a raw network flow CSV into data/raw/",
-            type=["csv"],
+            "Drop a raw network flow CSV or Parquet file into data/raw/",
+            type=["csv", "parquet"],
             label_visibility="collapsed",
         )
-        # The upload is only saved; the user then runs preprocessing and training on it
+        # The upload is only saved; the user then runs preprocessing and training on it.
+        # The file name comes from the browser, so it is reduced to a plain name inside
+        # data/raw/ (a name like "../../x.csv" must not write anywhere else).
         if uploaded is not None:
-            dest = config.RAW_DATA_DIR / uploaded.name
-            dest.write_bytes(uploaded.getvalue())
-            st.success(f"Saved `{uploaded.name}` to `data/raw/`. Click **Run Preprocessing** then **Train**.")
+            try:
+                dest = safe_raw_upload_path(uploaded.name)
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                dest.write_bytes(uploaded.getvalue())
+                st.success(f"Saved `{dest.name}` to `data/raw/`. Click **Run Preprocessing** then **Train**.")
 
         st.divider()
         st.caption("Tip: For live interface capture with Npcap, run `python main.py --detect-live` as Administrator.")
@@ -940,7 +950,10 @@ def main() -> None:
                 key="preset_name",
             )
         with p_col2:
-            log_custom = st.toggle("Log alert to alerts.csv if hostile", value=False)
+            # A button, not a toggle: Streamlit reruns this code on every click anywhere on
+            # the page, so a switch that stays on would log the same flow again each time.
+            # st.button is True only in the one rerun caused by clicking it.
+            log_clicked = st.button("📝 Log this flow to alerts.csv", width="stretch")
 
         preset = FLOW_PRESETS[selected_preset]
 
@@ -993,7 +1006,13 @@ def main() -> None:
             "packet_iat_mean": float(iat_mean),
         }
 
-        res = detector.analyze_flow(custom_flow, log_alert=log_custom)
+        # Logged only when the button was just clicked, and only if the verdict is not NORMAL
+        res = detector.analyze_flow(custom_flow, log_alert=log_clicked)
+        if log_clicked:
+            if res.severity == "NORMAL":
+                st.toast("Verdict is NORMAL, so nothing was logged.", icon="ℹ️")
+            else:
+                st.toast(f"Logged {res.severity} alert: {res.verdict}", icon="📝")
 
         # Compute full RF probability distribution for bar chart (analyze_flow only
         # returns the top class, so the scaler and forest are called directly here)
@@ -1111,6 +1130,9 @@ def main() -> None:
         if config.ALERTS_LOG_PATH.exists():
             log_lines = config.ALERTS_LOG_PATH.read_text(encoding="utf-8").splitlines()[-60:]  # last 60 lines
             log_text = "\n".join(reversed(log_lines)) if log_lines else "Log file is empty."
+            # Escape the text: log lines contain IPs/verdicts from replayed files, which must
+            # be shown as text, never interpreted as HTML by the browser.
+            log_text = html.escape(log_text)
             st.markdown(f'<div class="log-terminal">{log_text}</div>', unsafe_allow_html=True)
         else:
             st.caption("`logs/alerts.log` has not been created yet.")
