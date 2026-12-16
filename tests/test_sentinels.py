@@ -205,3 +205,62 @@ def test_detector_real_inference_and_dry_run():
 def test_cli_no_args_exits_cleanly():
     """Running main.py without flags displays quick-start banner and exits 0."""
     assert cli_main([]) == 0
+
+
+# ---------------------------------------------------------------------------
+# 6. Port Ablation & Cross-Validation Experiment
+# ---------------------------------------------------------------------------
+def test_ablation_cv_runs_on_synthetic_data(tmp_path):
+    """The ablation experiment runs every feature set under k-fold CV and writes its reports."""
+    from experiment_ablation_cv import FEATURE_SETS, run_ablation_cv
+
+    out_json = tmp_path / "ablation.json"
+    out_md = tmp_path / "ablation.md"
+    results = run_ablation_cv(
+        force_synthetic=True,
+        n_folds=2,
+        n_estimators=10,
+        output_json=out_json,
+        output_md=out_md,
+    )
+
+    assert out_json.exists() and out_md.exists()
+    assert set(results["variants"]) == {"original", "deduplicated"}
+    for info in results["variants"].values():
+        assert set(info["feature_sets"]) == set(FEATURE_SETS)
+        for name, fs in info["feature_sets"].items():
+            assert len(fs["folds"]) == 2
+            assert 0.0 <= fs["macro_f1"]["mean"] <= 1.0
+            # Removed features must not appear in the trained model
+            if name.startswith("no_port"):
+                assert "destination_port" not in fs["feature_importance"]
+            if name == "no_port_no_protocol":
+                assert "protocol" not in fs["feature_importance"]
+
+
+# ---------------------------------------------------------------------------
+# 7. Leave-One-Attack-Out Zero-Day Experiment
+# ---------------------------------------------------------------------------
+def test_zero_day_experiment_runs_on_synthetic_data(tmp_path):
+    """Each attack is held out in turn; detection shares are consistent and reports are written."""
+    from experiment_zero_day import ATTACK_CLASSES, run_zero_day_experiment
+
+    results = run_zero_day_experiment(
+        force_synthetic=True,
+        n_folds=2,
+        n_estimators=10,
+        feature_sets=["all_features"],
+        output_json=tmp_path / "zero_day.json",
+        output_md=tmp_path / "zero_day.md",
+    )
+
+    assert (tmp_path / "zero_day.json").exists() and (tmp_path / "zero_day.md").exists()
+    fs_result = results["feature_sets"]["all_features"]
+    assert set(fs_result) == set(ATTACK_CLASSES)
+    for attack, r in fs_result.items():
+        # Every unseen-attack flow is caught by RF, caught by the IF rule, or missed
+        total = r["rf_detect"]["mean"] + r["iso_detect"]["mean"] + r["missed"]["mean"]
+        assert total == pytest.approx(1.0, abs=1e-9)
+        # A model trained without the attack can never predict that class
+        assert attack not in r["rf_predicted_as"]
+        assert 0.0 <= r["benign_false_alarm"]["mean"] <= 1.0

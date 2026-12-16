@@ -21,6 +21,7 @@ logs/*.csv
 logs/*.log
 logs/*.png
 logs/*.json
+logs/*.md
 
 # OS & IDE files
 .DS_Store
