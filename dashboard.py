@@ -272,74 +272,80 @@ SEVERITY_COLORS = {
     "NORMAL": "#10B981",
 }
 
+# Flow Inspector presets. The four known-traffic presets are real flows taken from the
+# CICIDS2017 files the models are trained on (typical members of their class), so the
+# Random Forest recognises them. Note that CICIDS2017 measures packet length as *payload*
+# bytes (often 0-6 for scans and floods), and that its LOIC DDoS flood appears as many
+# small, slow flows rather than one huge burst. The zero-day preset is hand-made and is
+# meant to be classified Benign by the Random Forest but flagged by the Isolation Forest.
 FLOW_PRESETS: Dict[str, Dict[str, Any]] = {
     "Normal HTTPS Browsing": {
         "destination_port": 443,
         "protocol": 6,
-        "flow_duration": 140000.0,
-        "total_fwd_packets": 12,
-        "total_bwd_packets": 14,
-        "packet_length_mean": 520.0,
-        "packet_length_std": 310.0,
-        "flow_bytes_per_s": 96500.0,
-        "flow_packets_per_s": 185.0,
-        "syn_flag_count": 1,
-        "ack_flag_count": 22,
+        "flow_duration": 579883.0,
+        "total_fwd_packets": 6,
+        "total_bwd_packets": 4,
+        "packet_length_mean": 66.91,
+        "packet_length_std": 155.04,
+        "flow_bytes_per_s": 1269.22,
+        "flow_packets_per_s": 17.24,
+        "syn_flag_count": 0,
+        "ack_flag_count": 0,
         "rst_flag_count": 0,
-        "fin_flag_count": 2,
-        "psh_flag_count": 8,
-        "packet_iat_mean": 5600.0,
+        "fin_flag_count": 0,
+        "psh_flag_count": 1,
+        "packet_iat_mean": 64431.44,
     },
-    "Volumetric DDoS Flood": {
+    "DDoS HTTP Flood (LOIC)": {
         "destination_port": 80,
         "protocol": 6,
-        "flow_duration": 26000.0,
-        "total_fwd_packets": 420,
-        "total_bwd_packets": 2,
-        "packet_length_mean": 92.0,
-        "packet_length_std": 16.0,
-        "flow_bytes_per_s": 1490000.0,
-        "flow_packets_per_s": 32000.0,
-        "syn_flag_count": 310,
-        "ack_flag_count": 2,
+        "flow_duration": 6545968.0,
+        "total_fwd_packets": 5,
+        "total_bwd_packets": 0,
+        "packet_length_mean": 6.0,
+        "packet_length_std": 0.0,
+        "flow_bytes_per_s": 4.58,
+        "flow_packets_per_s": 0.76,
+        "syn_flag_count": 0,
+        "ack_flag_count": 1,
         "rst_flag_count": 0,
         "fin_flag_count": 0,
         "psh_flag_count": 0,
-        "packet_iat_mean": 18.0,
+        "packet_iat_mean": 1636492.0,
     },
     "Nmap Port Scan": {
-        "destination_port": 3389,
+        "destination_port": 3659,
         "protocol": 6,
-        "flow_duration": 65.0,
+        "flow_duration": 47.0,
         "total_fwd_packets": 1,
         "total_bwd_packets": 1,
-        "packet_length_mean": 54.0,
-        "packet_length_std": 2.0,
-        "flow_bytes_per_s": 1660000.0,
-        "flow_packets_per_s": 30700.0,
-        "syn_flag_count": 1,
+        "packet_length_mean": 2.0,
+        "packet_length_std": 3.46,
+        "flow_bytes_per_s": 127659.57,
+        "flow_packets_per_s": 42553.19,
+        "syn_flag_count": 0,
         "ack_flag_count": 0,
-        "rst_flag_count": 1,
+        "rst_flag_count": 0,
         "fin_flag_count": 0,
-        "psh_flag_count": 0,
-        "packet_iat_mean": 32.5,
+        "psh_flag_count": 1,
+        "packet_iat_mean": 47.0,
     },
     "SSH Brute-Force Attack": {
         "destination_port": 22,
         "protocol": 6,
-        "flow_duration": 2400000.0,
-        "total_fwd_packets": 26,
-        "total_bwd_packets": 30,
-        "packet_length_mean": 142.0,
-        "packet_length_std": 118.0,
-        "flow_bytes_per_s": 3313.0,
-        "flow_packets_per_s": 23.3,
-        "syn_flag_count": 1,
-        "ack_flag_count": 48,
+        "flow_duration": 2495438.0,
+        "total_fwd_packets": 14,
+        "total_bwd_packets": 12,
+        "packet_length_mean": 116.19,
+        "packet_length_std": 264.61,
+        "flow_bytes_per_s": 1257.09,
+        "flow_packets_per_s": 10.42,
+        "syn_flag_count": 0,
+        "ack_flag_count": 0,
         "rst_flag_count": 0,
-        "fin_flag_count": 2,
-        "psh_flag_count": 28,
-        "packet_iat_mean": 43600.0,
+        "fin_flag_count": 0,
+        "psh_flag_count": 1,
+        "packet_iat_mean": 99817.52,
     },
     "Suspicious Zero-Day Exfiltration": {
         "destination_port": 4444,
@@ -884,12 +890,13 @@ def main() -> None:
 
         p_col1, p_col2 = st.columns([1.6, 1.0])
         with p_col1:
+            # Bound to session_state via `key` so every selection applies on the first click
+            # (passing a changing `index` made Streamlit drop every second selection).
             selected_preset = st.selectbox(
                 "Load Attack / Traffic Scenario Preset",
                 options=list(FLOW_PRESETS.keys()),
-                index=list(FLOW_PRESETS.keys()).index(st.session_state.preset_name),
+                key="preset_name",
             )
-            st.session_state.preset_name = selected_preset
         with p_col2:
             log_custom = st.toggle("Log alert to alerts.csv if hostile", value=False)
 
@@ -908,7 +915,7 @@ def main() -> None:
             bwd_pkts = st.number_input("Total Bwd Packets", min_value=0, max_value=5000, value=int(preset["total_bwd_packets"]))
 
         with in2:
-            pkt_len_mean = st.slider("Packet Length Mean (bytes)", 40.0, 1500.0, float(preset["packet_length_mean"]))
+            pkt_len_mean = st.slider("Packet Length Mean (bytes)", 0.0, 1500.0, float(preset["packet_length_mean"]))
             pkt_len_std = st.slider("Packet Length Std (bytes)", 0.0, 700.0, float(preset["packet_length_std"]))
             bytes_per_s = st.number_input("Flow Bytes/s", min_value=0.0, max_value=5e7, value=float(preset["flow_bytes_per_s"]))
             pkts_per_s = st.number_input("Flow Packets/s", min_value=0.0, max_value=2e5, value=float(preset["flow_packets_per_s"]))
