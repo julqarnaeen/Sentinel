@@ -159,6 +159,13 @@ pip install -r requirements.txt
 
 ### Step 2: Preprocess & Train the ML Models
 *(Uses any CICIDS2017 `.csv` / `.parquet` files placed inside `data/raw/`. If `data/raw/` is empty, Sentinels automatically generates a realistic synthetic lab dataset so you can test immediately.)*
+
+To reproduce the reported results, download these three files from the `machine_learning/` folder of the public Hugging Face mirror [bvsam/cic-ids-2017](https://huggingface.co/datasets/bvsam/cic-ids-2017/tree/main/machine_learning) (about 83 MB in total) into `data/raw/`:
+- `Friday-WorkingHours-Afternoon-DDos.pcap_ISCX.csv.parquet`
+- `Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX.csv.parquet`
+- `Tuesday-WorkingHours.pcap_ISCX.csv.parquet`
+
+> The dashboard's Flow Inspector presets are real CICIDS2017 flows. With models trained on the synthetic fallback data, the DDoS and SSH Brute-Force presets are not recognised, so train on the real files before a demo.
 ```bash
 python main.py --preprocess
 python main.py --train
