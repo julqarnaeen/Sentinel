@@ -131,7 +131,7 @@ Sentinel/
 ├── models/                 # Saved .joblib models (scaler, kmeans, isolation_forest, rf_classifier) + cluster_profiles.json
 ├── logs/                   # Real-time alerts (alerts.csv, alerts.log), metrics JSON & plots (.png)
 ├── tests/
-│   └── test_sentinels.py   # Automated pytest suite (preprocessing, FlowAggregator, Scapy PCAP, detector, CLI)
+│   └── test_sentinels.py   # Automated pytest suite (preprocessing, FlowAggregator, Scapy PCAP, detector, CLI, experiments, bug regressions)
 ├── config.py               # Central configuration & 15-feature schema
 ├── data_preprocessing.py   # Data cleaning, CICIDS2017 CSV/Parquet mapping, log1p+StandardScaler pipeline
 ├── train_clustering.py     # K-Means + Isolation Forest training & 2D PCA cluster visualization
@@ -197,6 +197,7 @@ Choose any mode below:
   ```
 
 - **Option E — Live Network Interface Sniffing (Optional):**
+  > The live and `.pcap` modes run, but they rarely detect attacks: some features are computed differently from the CICIDS2017 training data (see `LAB_REPORT.md` Section 4.7). For a demo, use Options A or B.
   - **Windows:** Install [Npcap](https://npcap.com/) (tick *WinPcap API-compatible Mode*) and open an **Administrator** terminal.
   - **Linux / macOS:** Install `libpcap` (`sudo apt install libpcap-dev`) and run with `sudo`.
   ```bash
@@ -243,7 +244,7 @@ Trained & evaluated on **58,832 balanced flows** from the official **CICIDS2017*
 | **Unseen-attack detection (leave-one-attack-out)** | **`0–5%`** at the shipped threshold — zero-day detection does not yet work on real data (see `LAB_REPORT.md` §4.6) |
 | **5-Fold CV Accuracy (all features)** | **`99.90% ± 0.03`** |
 | **5-Fold CV Accuracy without port & protocol** | **`98.40% ± 0.14`** (`99.51%` on deduplicated data; port alone gives `96.03%`) |
-| **Automated Test Suite (`pytest`)** | **7 tests** (`python -m pytest tests/test_sentinels.py -v`); the trained-model test is skipped until you run `--preprocess` and `--train` |
+| **Automated Test Suite (`pytest`)** | **22 tests** (`python -m pytest tests/test_sentinels.py -v`); the trained-model test is skipped until you run `--preprocess` and `--train` |
 
 ### ✅ Completed
 - [x] Project directory layout (`data/`, `models/`, `logs/`, `tests/`), `requirements.txt`, and `.gitignore`.

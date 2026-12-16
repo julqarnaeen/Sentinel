@@ -38,7 +38,7 @@ Live Network Packets (Scapy)   /   PCAP Capture   /   CICIDS2017 Replay
 ```
 
 ### Core Engineered Flow Features (15 Total)
-Every offline dataset row and live Scapy flow window maps onto the same 15 features defined in `config.py`:
+Every offline dataset row and live Scapy flow window is described by the same 15 features defined in `config.py` (the live extractor computes some of them differently from CICIDS2017; see Section 4.7):
 1. `destination_port` — Target service port (e.g., `80`, `443`, `22`, `21`, or ephemeral scan ports)
 2. `protocol` — Transport protocol (`TCP=6`, `UDP=17`, `ICMP=1`)
 3. `flow_duration` — Elapsed flow duration (microseconds)
@@ -162,12 +162,28 @@ Without port and protocol the picture is the same or worse (0.0%, 2.3% and 0.6% 
 
 **Implication:** Sentinels should present the Isolation Forest as a weak secondary signal, not as reliable zero-day protection. Realistic improvements would be per-service baselines (one anomaly model per destination service, so DNS traffic is not compared to HTTPS traffic), and features that describe a *source's* behaviour over time (connection rate, number of distinct ports contacted), which is where floods and scans actually differ from normal users.
 
+### 4.7 Live Capture vs Training Features
+The real-time engine reuses the 15 feature *names* for live packets (`--detect-live`) and `.pcap` files, but `feature_extractor.py` computes three of them differently from the CICFlowMeter tool that produced CICIDS2017:
+
+| Aspect | CICIDS2017 (training data) | Sentinels live / `.pcap` extractor |
+| :--- | :--- | :--- |
+| Flow length | Whole connection, up to 120 s | Cut into 3-second windows |
+| `packet_length_*` | Payload bytes only (an empty TCP packet = 0) | Whole packet incl. headers (an empty TCP packet ≈ 54) |
+| TCP flag columns | Almost always 0 or 1 per flow | Number of packets carrying each flag |
+
+Because the models learned the CICIDS2017 meaning of these values, live flows fall outside what they were trained on. We measured the effect:
+- **Replaying CICIDS2017 flows** (`--detect-sim`, or a raw CICIDS2017 CSV with `--csv`): detected correctly; a 30-flow raw sample of 15 Benign and 15 DDoS flows gave exactly 15 Benign and 15 DDoS.
+- **`.pcap` replay** of a test capture containing normal web traffic, a port scan, a SYN flood and repeated SSH logins: all 72 flows were classified Benign by the Random Forest; only the Isolation Forest raised 11 zero-day alerts.
+- **Live capture** on the loopback interface: all 62 flows raised zero-day alerts, because loopback traffic has near-zero delays and extreme packet rates.
+
+**Implication:** the classification results in Sections 4.3–4.5 apply to CICIDS2017-style flows. Using Sentinels on live traffic would need the training features and the live features to be computed the same way: either retrain on flows produced by `feature_extractor.py` from the CICIDS2017 `.pcap` captures, or compute live features with CICFlowMeter itself. We leave this as future work.
+
 ---
 
 ## 5. Real-Time Engine, Testing & Reproducibility
 
 - **Hybrid Alert Fusion:** Combines Random Forest class probability, K-Means cluster risk tier, and Isolation Forest anomaly score into `NORMAL`, `MEDIUM`, `HIGH`, and `CRITICAL` verdicts logged to `logs/alerts.csv` and `logs/alerts.log`.
-- **Automated Verification (`tests/test_sentinels.py`):** 7 `pytest` tests covering CICIDS2017 header/label normalization, bidirectional `FlowAggregator` windowing, real Scapy packet parsing + `.pcap` replay, trained model inference, CLI execution, and the ablation/cross-validation and zero-day experiments. The trained-model test is skipped until `--preprocess` and `--train` have been run.
+- **Automated Verification (`tests/test_sentinels.py`):** 22 `pytest` tests covering CICIDS2017 header/label normalization, bidirectional `FlowAggregator` windowing, real Scapy packet parsing + `.pcap` replay, trained model inference, CLI execution, the ablation/cross-validation and zero-day experiments, and regression tests for the bugs fixed after a full code review. The trained-model test is skipped until `--preprocess` and `--train` have been run.
 - **Reproduce End-to-End:**
   ```bash
   pip install -r requirements.txt
@@ -183,4 +199,4 @@ Without port and protocol the picture is the same or worse (0.0%, 2.3% and 0.6% 
 
 ## 6. Conclusion
 
-Sentinels demonstrates that combining **log-scaled unsupervised clustering/anomaly detection** with a **supervised Random Forest classifier** delivers both near-perfect known-attack classification (`99.87%` accuracy on real CICIDS2017 flows) and explainable behavioral cluster/anomaly visibility in real time, while remaining lightweight enough to train and run on a standard laptop CPU. Cross-validation confirms the result is stable (`99.90% ± 0.03`), and the port ablation (Section 4.5) shows that the classifier still reaches `98.4%` accuracy from traffic behaviour alone, with the remaining errors concentrated in BruteForce flows that are indistinguishable from benign connections without the port. The leave-one-attack-out test (Section 4.6), however, shows that the zero-day component does not yet deliver: at the shipped threshold it detects under 5% of attacks it has never seen, so Sentinels should be presented as a strong *known-attack* classifier, with zero-day detection as the main direction for future work.
+Sentinels demonstrates that combining **log-scaled unsupervised clustering/anomaly detection** with a **supervised Random Forest classifier** delivers both near-perfect known-attack classification (`99.87%` accuracy on real CICIDS2017 flows) and explainable behavioral cluster/anomaly visibility in real time, while remaining lightweight enough to train and run on a standard laptop CPU. Cross-validation confirms the result is stable (`99.90% ± 0.03`), and the port ablation (Section 4.5) shows that the classifier still reaches `98.4%` accuracy from traffic behaviour alone, with the remaining errors concentrated in BruteForce flows that are indistinguishable from benign connections without the port. The leave-one-attack-out test (Section 4.6), however, shows that the zero-day component does not yet deliver: at the shipped threshold it detects under 5% of attacks it has never seen, so Sentinels should be presented as a strong *known-attack* classifier, with zero-day detection as the main direction for future work. Finally, the live and `.pcap` modes compute some features differently from CICIDS2017 (Section 4.7), so the reported accuracy applies to CICIDS2017-style flows; aligning the two feature pipelines is the second direction for future work.
