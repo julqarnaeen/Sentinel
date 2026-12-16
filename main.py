@@ -10,6 +10,15 @@ Role in Architecture:
         python main.py --detect-sim     # Stage 3: Safe lab replay (CSV or PCAP)
         python main.py --detect-live    # Stage 3: Live network sniffing (Npcap/libpcap)
         python main.py --all            # Run Stages 1 -> 2 -> 3 demo end-to-end
+        python main.py --ablation       # Experiment: port ablation + 5-fold CV
+        python main.py --zero-day       # Experiment: leave-one-attack-out zero-day test
+
+How it works:
+    `build_parser()` defines every command-line flag, and `main()` runs the
+    requested stages in pipeline order. Each stage lives in its own module and
+    reads/writes files on disk (data/processed/, models/, logs/), so stages
+    can also be run one at a time: `--train` simply loads what `--preprocess`
+    saved earlier.
 """
 
 from __future__ import annotations
@@ -22,6 +31,7 @@ from rich.console import Console
 from rich.panel import Panel
 
 import config
+# Each pipeline stage is exposed as one plain function by its module
 from data_preprocessing import run_preprocessing
 from experiment_ablation_cv import run_ablation_cv
 from experiment_zero_day import run_zero_day_experiment
@@ -29,10 +39,16 @@ from realtime_detector import run_live, run_simulation
 from train_classifier import run_classifier_training
 from train_clustering import run_clustering_training
 
+# Rich console used for coloured terminal output (banner and error messages)
 console = Console()
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Define all command-line flags, grouped by stage so `--help` stays readable.
+
+    Stage flags (e.g. --train) choose *what* to run; the option groups below
+    them only change *how* a stage runs (which data, which capture file, ...).
+    """
     parser = argparse.ArgumentParser(
         prog="sentinels",
         description=(
@@ -41,7 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    # Pipeline stage flags
+    # Pipeline stage flags: several can be combined, e.g. `--preprocess --train`
     stage_group = parser.add_argument_group("Pipeline Stages")
     stage_group.add_argument(
         "--preprocess",
@@ -95,7 +111,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Number of cross-validation folds for --ablation and --zero-day (default: 5).",
     )
 
-    # Preprocessing options
+    # Preprocessing options: where the raw data comes from
     prep_group = parser.add_argument_group("Preprocessing Options")
     prep_group.add_argument(
         "--raw-dir",
@@ -109,7 +125,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Force generating a fresh synthetic lab dataset even if raw CSVs exist.",
     )
 
-    # Detection options
+    # Detection options: input source and timing for the real-time engine
     detect_group = parser.add_argument_group("Real-Time Detection Options")
     detect_group.add_argument(
         "--csv",
@@ -163,9 +179,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Parse the flags and run the requested stages in pipeline order.
+
+    `argv` lets the tests call `main([...])` directly; when it is None,
+    argparse reads the real command line. Returns a process exit code:
+    0 on success, 1 when a stage fails with an expected error.
+    """
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    # With no stage flag at all, show a short quick-start banner instead of doing nothing
     any_action = any(
         [
             args.preprocess,
@@ -197,6 +220,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    # Stages run in this fixed order (preprocess -> train -> detect), so a
+    # combined command such as `--preprocess --train --detect-sim` always
+    # produces the files each later stage needs.
     try:
         if args.all or args.preprocess:
             run_preprocessing(raw_dir=args.raw_dir, force_synthetic=args.synthetic)
@@ -208,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
             run_classifier_training()
 
         if args.all or args.detect_sim:
+            # `--all` is a quick demo, so it replays only 30 flows unless --limit says otherwise
             sim_limit = args.limit if args.limit is not None else (30 if args.all else None)
             run_simulation(
                 csv_path=args.csv,
@@ -217,6 +244,7 @@ def main(argv: list[str] | None = None) -> int:
                 no_live_ui=args.no_live_ui,
             )
 
+        # Experiments retrain their own models from data/raw/ and never touch models/
         if args.ablation:
             run_ablation_cv(raw_dir=args.raw_dir, force_synthetic=args.synthetic, n_folds=args.folds)
 
@@ -231,6 +259,8 @@ def main(argv: list[str] | None = None) -> int:
                 no_live_ui=args.no_live_ui,
             )
 
+    # Expected problems (missing models or data, bad input, no capture rights)
+    # are shown as one readable line instead of a Python traceback.
     except (FileNotFoundError, ValueError, RuntimeError, PermissionError) as exc:
         console.print(f"[bold red]Error:[/bold red] {exc}")
         return 1
@@ -239,4 +269,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # Pass main()'s return value to the shell as the exit code
     sys.exit(main())

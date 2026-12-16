@@ -47,7 +47,7 @@ console = Console()
 
 
 def _load_processed_data() -> Tuple[pd.DataFrame, pd.DataFrame]:
-    """Load preprocessed, scaled training and test datasets."""
+    """Load the scaled train/test CSVs written by data_preprocessing.py (Stage 1)."""
     if not config.TRAIN_DATA_PATH.exists() or not config.TEST_DATA_PATH.exists():
         raise FileNotFoundError(
             "Preprocessed datasets not found. Run `python main.py --preprocess` first."
@@ -61,14 +61,21 @@ def _profile_clusters(
     cluster_ids: np.ndarray,
     labels: pd.Series,
 ) -> Dict[str, Dict[str, Any]]:
-    """Compute post-hoc composition and risk tier for each K-Means cluster."""
+    """Compute post-hoc composition and risk tier for each K-Means cluster.
+
+    K-Means never sees the labels while fitting. Only afterwards do we look at which
+    true classes ended up in each cluster ("post-hoc profiling") and give the cluster
+    a risk tier from its share of attack flows:
+        >= 70% attacks -> HIGH,  >= 30% -> MEDIUM,  otherwise LOW.
+    The real-time detector shows this tier next to each flow's cluster.
+    """
     profiles: Dict[str, Dict[str, Any]] = {}
     for cid in sorted(np.unique(cluster_ids)):
         mask = cluster_ids == cid
         subset_labels = labels[mask]
         total = int(mask.sum())
         counts = subset_labels.value_counts().to_dict()
-        dominant_label = str(subset_labels.mode().iloc[0]) if total > 0 else "Unknown"
+        dominant_label = str(subset_labels.mode().iloc[0]) if total > 0 else "Unknown"  # most common class
         benign_count = int(counts.get("Benign", 0))
         attack_ratio = 1.0 - (benign_count / total) if total > 0 else 0.0
 
@@ -98,10 +105,17 @@ def _plot_pca_clusters(
     iso_preds: np.ndarray,
     sil_score: float,
 ) -> None:
-    """Generate a 2-panel 2D PCA visualization of K-Means clusters and Isolation Forest anomalies."""
+    """Generate a 2-panel 2D PCA visualization of K-Means clusters and Isolation Forest anomalies.
+
+    The flows have 15 dimensions, which cannot be drawn directly. PCA (Principal
+    Component Analysis) projects them onto the 2 directions with the most variance,
+    so the plot is only an approximation: clusters that overlap here may still be
+    separate in the full 15-D space. The axis labels show how much variance each
+    component keeps.
+    """
     pca = PCA(n_components=2, random_state=config.RANDOM_STATE)
     X_pca = pca.fit_transform(X_test)
-    centroids_pca = pca.transform(kmeans_model.cluster_centers_)
+    centroids_pca = pca.transform(kmeans_model.cluster_centers_)  # project the cluster centres too
     var_ratio = pca.explained_variance_ratio_ * 100.0
 
     # Subsample points for clean visual readability if test set is huge
@@ -167,7 +181,7 @@ def _plot_pca_clusters(
         marker="^",
         label=f"Anomaly ({int(anomaly_mask.sum())})",
     )
-    # Annotate actual attack percentage caught
+    # Annotate actual attack percentage caught: recall = attack flows flagged / all attack flows
     is_actual_attack = (y_test.values != "Benign")
     attack_recall = (
         float(((iso_preds == -1) & is_actual_attack).sum()) / max(int(is_actual_attack.sum()), 1)
@@ -199,7 +213,12 @@ def _plot_pca_clusters(
 
 
 def run_clustering_training() -> Dict[str, Any]:
-    """Train K-Means and Isolation Forest models, evaluate them, and save artifacts + PCA plots."""
+    """Train K-Means and Isolation Forest models, evaluate them, and save artifacts + PCA plots.
+
+    Returns a dictionary with the silhouette score, the Isolation Forest's attack
+    recall and benign false-positive rate, and the cluster profiles (also saved
+    as logs/clustering_metrics.json for the dashboard).
+    """
     config.ensure_directories()
     console.rule("[bold magenta]Sentinels — Stage 2A: Unsupervised Clustering & Anomaly Detection[/bold magenta]")
 
@@ -209,7 +228,9 @@ def run_clustering_training() -> Dict[str, Any]:
     X_test = test_df[config.FEATURE_COLUMNS].values
     y_test = test_df[config.LABEL_COLUMN]
 
-    # 1. K-Means Clustering (100% unsupervised fit on scaled features)
+    # 1. K-Means Clustering (100% unsupervised fit on scaled features).
+    # K-Means places k centres and assigns each flow to the nearest one (Euclidean
+    # distance), which is why the features must be scaled first.
     console.print(f"[cyan]Training K-Means (n_clusters={config.KMEANS_N_CLUSTERS})...[/cyan]")
     kmeans = KMeans(
         n_clusters=config.KMEANS_N_CLUSTERS,
@@ -219,6 +240,8 @@ def run_clustering_training() -> Dict[str, Any]:
     train_clusters = kmeans.fit_predict(X_train)
     test_clusters = kmeans.predict(X_test)
 
+    # Silhouette score (-1 to 1): how much closer each flow is to its own cluster than
+    # to the next nearest one. Higher = better separated clusters.
     sil_sample = min(config.SILHOUETTE_SAMPLE_SIZE, len(X_test))
     sil_score = float(
         silhouette_score(
@@ -252,7 +275,11 @@ def run_clustering_training() -> Dict[str, Any]:
         )
     console.print(cluster_table)
 
-    # 2. Isolation Forest (trained on benign baseline to detect known & zero-day anomalies)
+    # 2. Isolation Forest (trained on benign baseline to detect known & zero-day anomalies).
+    # It builds random trees that split the data at random points; unusual flows are
+    # isolated in few splits and get a low (negative) score. Training it on benign
+    # traffic only means "anomaly" = "unlike normal traffic". It falls back to all
+    # training flows if there are too few benign ones (< 50).
     console.print("[cyan]Training Isolation Forest anomaly detector on normal traffic baseline...[/cyan]")
     benign_mask = (y_train == "Benign").values
     X_iso_train = X_train[benign_mask] if benign_mask.sum() >= 50 else X_train
@@ -266,7 +293,8 @@ def run_clustering_training() -> Dict[str, Any]:
     iso_forest.fit(X_iso_train)
     iso_test_preds = iso_forest.predict(X_test)  # 1 = normal, -1 = anomaly
 
-    # Compute anomaly detection statistics on test set
+    # Compute anomaly detection statistics on test set:
+    # false-positive rate = benign flows wrongly flagged; detection rate = attacks flagged
     is_benign_test = (y_test == "Benign").values
     is_attack_test = ~is_benign_test
     benign_fp_rate = float(((iso_test_preds == -1) & is_benign_test).sum()) / max(int(is_benign_test.sum()), 1)

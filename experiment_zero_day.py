@@ -74,6 +74,7 @@ TARGET_BENIGN_FPRS: List[float] = [0.05, 0.10, 0.20]
 # Model building (mirrors data_preprocessing / train_clustering / train_classifier)
 # ---------------------------------------------------------------------------
 def _build_scaler() -> Pipeline:
+    """log1p + StandardScaler, as fitted in data_preprocessing.py."""
     return Pipeline(
         steps=[
             ("log1p", FunctionTransformer(np.log1p, feature_names_out="one-to-one")),
@@ -83,6 +84,7 @@ def _build_scaler() -> Pipeline:
 
 
 def _build_rf(n_estimators: int, seed: int) -> RandomForestClassifier:
+    """Random Forest with the same settings as train_classifier.py."""
     return RandomForestClassifier(
         n_estimators=n_estimators,
         max_depth=config.RF_MAX_DEPTH,
@@ -95,6 +97,7 @@ def _build_rf(n_estimators: int, seed: int) -> RandomForestClassifier:
 
 
 def _build_iso(seed: int) -> IsolationForest:
+    """Isolation Forest with the same settings as train_clustering.py."""
     return IsolationForest(
         n_estimators=config.ISOLATION_FOREST_ESTIMATORS,
         contamination=config.ISOLATION_FOREST_CONTAMINATION,
@@ -107,11 +110,17 @@ class _HybridSystem:
     """Scaler + Random Forest + Isolation Forest, fused like SentinelDetector.analyze_flow."""
 
     def __init__(self, n_estimators: int, seed: int) -> None:
+        """Create untrained copies of the three models."""
         self.scaler = _build_scaler()
         self.rf = _build_rf(n_estimators, seed)
         self.iso = _build_iso(seed)
 
     def fit(self, X: pd.DataFrame, y: np.ndarray) -> "_HybridSystem":
+        """Fit the scaler and RF on all given flows, and the Isolation Forest on the benign ones.
+
+        Also stores the Isolation Forest's scores on its own training flows, which are
+        used later to pick thresholds without looking at any test labels.
+        """
         X_scaled = self.scaler.fit_transform(X)
         self.rf.fit(X_scaled, y)
         benign = y == "Benign"
@@ -121,6 +130,7 @@ class _HybridSystem:
         return self
 
     def score(self, X: pd.DataFrame) -> Dict[str, np.ndarray]:
+        """Score flows and return, per flow, which part of the system raised an alert."""
         X_scaled = self.scaler.transform(X)
         rf_pred = self.rf.predict(X_scaled)
         iso_score = self.iso.decision_function(X_scaled)  # < 0 = anomaly
@@ -140,6 +150,7 @@ class _HybridSystem:
 # Experiment
 # ---------------------------------------------------------------------------
 def _summary(values: List[float]) -> Dict[str, float]:
+    """Mean and sample standard deviation (ddof=1) of the per-fold values."""
     arr = np.asarray(values, dtype=float)
     return {"mean": float(arr.mean()), "std": float(arr.std(ddof=1)) if len(arr) > 1 else 0.0}
 
@@ -199,14 +210,16 @@ def run_zero_day_experiment(
         for fold_idx, (train_idx, test_idx) in enumerate(splits, start=1):
             y_train, y_test = labels[train_idx], labels[test_idx]
 
-            # Reference: system trained on every class
+            # Reference: system trained on every class ("seen" condition)
             seen_system = _HybridSystem(n_estimators, seed).fit(X.iloc[train_idx], y_train)
             seen_scores = seen_system.score(X.iloc[test_idx])
 
             for attack in ATTACK_CLASSES:
+                # Remove the held-out attack from training so it is a true zero-day
                 keep = y_train != attack
                 system = _HybridSystem(n_estimators, seed).fit(X.iloc[train_idx][keep], y_train[keep])
 
+                # Test on benign flows (for false alarms) and the unseen attack only
                 eval_mask = np.isin(y_test, ["Benign", attack])
                 scores = system.score(X.iloc[test_idx][eval_mask])
                 y_eval = y_test[eval_mask]
@@ -220,6 +233,8 @@ def run_zero_day_experiment(
                 acc["hybrid_detect"].append(float(scores["alert"][is_attack].mean()))
                 acc["missed"].append(float((~scores["alert"][is_attack]).mean()))
                 acc["benign_false_alarm"].append(float(scores["alert"][is_benign].mean()))
+                # ROC-AUC of the anomaly score: chance that a random attack flow scores
+                # as more anomalous than a random benign flow (0.5 = no better than chance)
                 acc["iso_auc"].append(
                     float(roc_auc_score(is_attack.astype(int), -scores["iso_score"]))
                 )
@@ -257,10 +272,12 @@ def run_zero_day_experiment(
 # Reporting
 # ---------------------------------------------------------------------------
 def _pct(stat: Dict[str, float]) -> str:
+    """Format a {mean, std} fraction pair as "mean% ± std"."""
     return f"{stat['mean'] * 100:.1f}% ± {stat['std'] * 100:.1f}"
 
 
 def _print_table(fs_name: str, fs_result: Dict[str, Dict[str, object]]) -> None:
+    """Print the per-attack detection table for one feature set."""
     table = Table(title=f"Zero-day detection — {fs_name}", show_header=True)
     for col in ("Unseen attack", "Detected when seen", "Detected as zero-day",
                 "  by RF (wrong class)", "  by IF rule", "Missed", "Benign false alarms", "IF ROC-AUC"):
@@ -275,6 +292,7 @@ def _print_table(fs_name: str, fs_result: Dict[str, Dict[str, object]]) -> None:
 
 
 def render_markdown(results: Dict[str, object]) -> str:
+    """Build the Markdown report (logs/zero_day_report.md) from the results dictionary."""
     meta = results["meta"]
     lines = [
         "# Leave-One-Attack-Out Zero-Day Test",
@@ -328,6 +346,7 @@ def render_markdown(results: Dict[str, object]) -> str:
 
 
 def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    """Command-line options when this file is run directly (python experiment_zero_day.py)."""
     parser = argparse.ArgumentParser(description="Leave-one-attack-out zero-day detection test")
     parser.add_argument("--folds", type=int, default=5, help="Number of CV folds (default 5)")
     parser.add_argument("--trees", type=int, default=config.RF_N_ESTIMATORS, help="Random Forest trees")

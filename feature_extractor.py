@@ -17,6 +17,14 @@ How Sliding-Window Flow Aggregation Works:
       (durations & inter-arrival times in microseconds to match CICIDS2017).
     - Scapy is imported lazily so offline training and CSV simulation work even
       on machines without Npcap/libpcap installed.
+
+Known differences from the CICIDS2017 training features (why live and .pcap
+detection is weaker than replaying dataset flows):
+    - Flows are cut after a few seconds; CICIDS2017 flows can last up to 120 s.
+    - `packet_length_*` use the whole packet size (headers included); CICIDS2017
+      measures payload bytes only, so an empty TCP packet is ~54 here but 0 there.
+    - TCP flags are *counted* per flow here, while the CICIDS2017 flag columns are
+      almost always 0 or 1.
 """
 
 from __future__ import annotations
@@ -32,12 +40,18 @@ import numpy as np
 
 import config
 
+# A flow is identified by who talks to which service. The source port is left out, so
+# repeated connections from one client to the same service within a window are merged.
 FlowKey = Tuple[str, str, int, int]  # (src_ip, dst_ip, dst_port, protocol)
 
 
 @dataclass
 class PacketRecord:
-    """Lightweight transport-neutral representation of a captured network packet."""
+    """Lightweight transport-neutral representation of a captured network packet.
+
+    Only the fields the features need are kept. Each TCP flag field is 1 if that
+    flag is set in this packet, else 0 (always 0 for UDP/ICMP).
+    """
 
     timestamp: float
     src_ip: str
@@ -75,6 +89,7 @@ class _FlowBucket:
     psh_count: int = 0
 
     def add_packet(self, pkt: PacketRecord, is_forward: bool) -> None:
+        """Add one packet to this flow; `is_forward` is True when it goes client -> server."""
         if is_forward:
             self.fwd_packets += 1
         else:
@@ -82,7 +97,7 @@ class _FlowBucket:
 
         self.lengths.append(pkt.length)
         self.timestamps.append(pkt.timestamp)
-        self.last_time = max(self.last_time, pkt.timestamp)
+        self.last_time = max(self.last_time, pkt.timestamp)  # packets can arrive slightly out of order
         self.syn_count += pkt.syn
         self.ack_count += pkt.ack
         self.rst_count += pkt.rst
@@ -92,8 +107,10 @@ class _FlowBucket:
     def to_feature_dict(self) -> Dict[str, Any]:
         """Compute the 15 canonical Sentinels ML features plus flow metadata."""
         total_pkts = max(self.fwd_packets + self.bwd_packets, 1)
+        # A one-packet flow has zero duration; a 10 µs floor avoids dividing by zero
+        # in the per-second rates below.
         duration_sec = max(self.last_time - self.start_time, 1e-5)
-        duration_us = duration_sec * 1e6
+        duration_us = duration_sec * 1e6  # CICIDS2017 stores durations in microseconds
 
         lengths_arr = np.asarray(self.lengths, dtype=float)
         pkt_len_mean = float(lengths_arr.mean()) if lengths_arr.size else 0.0
@@ -103,6 +120,8 @@ class _FlowBucket:
         flow_bytes_per_s = total_bytes / duration_sec
         flow_packets_per_s = total_pkts / duration_sec
 
+        # Inter-arrival time (IAT): gaps between consecutive packets. With a single
+        # packet there is no gap, so the whole duration is used instead.
         if len(self.timestamps) >= 2:
             sorted_ts = np.sort(np.asarray(self.timestamps, dtype=float))
             iats_us = np.diff(sorted_ts) * 1e6
@@ -110,6 +129,8 @@ class _FlowBucket:
         else:
             packet_iat_mean = duration_us
 
+        # The first four keys are metadata for display/logging; the other 15 are the
+        # model features, as floats, named exactly like config.FEATURE_COLUMNS.
         return {
             "timestamp": datetime.fromtimestamp(self.last_time, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
             "src_ip": self.src_ip,
@@ -134,15 +155,23 @@ class _FlowBucket:
 
 
 class FlowAggregator:
-    """Thread-safe sliding-window packet-to-flow aggregator."""
+    """Thread-safe sliding-window packet-to-flow aggregator.
+
+    "Thread-safe" because during live capture one thread adds packets while another
+    periodically flushes finished flows; a lock stops them changing the flow table
+    at the same time.
+    """
 
     def __init__(self, window_seconds: float = config.FLOW_WINDOW_SECONDS) -> None:
+        """Create an empty flow table; flows are flushed `window_seconds` after their first packet."""
         self.window_seconds = float(window_seconds)
         self._flows: Dict[FlowKey, _FlowBucket] = {}
         self._lock = threading.Lock()
 
     def add_packet(self, pkt: PacketRecord) -> None:
         """Ingest a packet into its matching forward or reverse flow bucket."""
+        # The same packet viewed both ways: as client -> server (forward), or as a reply
+        # from a server whose flow was opened by the other side (reverse).
         fwd_key: FlowKey = (pkt.src_ip, pkt.dst_ip, pkt.dst_port, pkt.protocol)
         rev_key: FlowKey = (pkt.dst_ip, pkt.src_ip, pkt.src_port, pkt.protocol)
 
@@ -152,6 +181,7 @@ class FlowAggregator:
             elif rev_key in self._flows:
                 self._flows[rev_key].add_packet(pkt, is_forward=False)
             else:
+                # First packet of a new flow: its sender is treated as the client
                 bucket = _FlowBucket(
                     src_ip=pkt.src_ip,
                     dst_ip=pkt.dst_ip,
@@ -165,7 +195,11 @@ class FlowAggregator:
                 self._flows[fwd_key] = bucket
 
     def flush_expired(self, now: Optional[float] = None) -> List[Dict[str, Any]]:
-        """Flush and return all flows whose sliding window has elapsed."""
+        """Flush and return all flows whose sliding window has elapsed.
+
+        `now` is the current time: the wall clock for live capture, or the timestamp
+        of the latest packet when replaying a .pcap (so old captures replay correctly).
+        """
         current_ts = time.time() if now is None else now
         completed: List[Dict[str, Any]] = []
 
@@ -211,8 +245,8 @@ def scapy_packet_to_record(packet: Any) -> Optional[PacketRecord]:
     ip_layer = packet[IP]
     src_ip = str(ip_layer.src)
     dst_ip = str(ip_layer.dst)
-    pkt_len = int(len(packet))
-    ts = float(getattr(packet, "time", time.time()))
+    pkt_len = int(len(packet))  # whole frame incl. headers (CICIDS2017 uses payload bytes)
+    ts = float(getattr(packet, "time", time.time()))  # capture time (seconds since 1970)
 
     src_port = 0
     dst_port = 0
@@ -224,7 +258,7 @@ def scapy_packet_to_record(packet: Any) -> Optional[PacketRecord]:
         protocol = config.PROTOCOL_MAP["TCP"]
         src_port = int(tcp.sport)
         dst_port = int(tcp.dport)
-        # Decode standard RFC 793 TCP control flag bitmask:
+        # Decode standard RFC 793 TCP control flag bitmask (each flag is one bit):
         # FIN=0x01, SYN=0x02, RST=0x04, PSH=0x08, ACK=0x10
         flags = int(tcp.flags)
         fin = 1 if (flags & 0x01) else 0
@@ -240,6 +274,7 @@ def scapy_packet_to_record(packet: Any) -> Optional[PacketRecord]:
     elif packet.haslayer(ICMP):
         protocol = config.PROTOCOL_MAP["ICMP"]
     else:
+        # Any other IP protocol (e.g. GRE): keep its raw protocol number, no ports
         protocol = int(getattr(ip_layer, "proto", 0))
 
     return PacketRecord(
@@ -262,7 +297,12 @@ def extract_flows_from_pcap(
     pcap_path: Path,
     window_seconds: float = config.FLOW_WINDOW_SECONDS,
 ) -> List[Dict[str, Any]]:
-    """Read a PCAP/PCAPNG file and convert its packets into windowed flow feature dicts."""
+    """Read a PCAP/PCAPNG file and convert its packets into windowed flow feature dicts.
+
+    Packets are fed in capture order, using their recorded timestamps as the clock,
+    so the file produces the same flows a live capture would have. Flows still open
+    at the end of the file are flushed as well.
+    """
     _, _, _, _, _, rdpcap = _import_scapy()
     packets = rdpcap(str(pcap_path))
     aggregator = FlowAggregator(window_seconds=window_seconds)
@@ -280,7 +320,12 @@ def extract_flows_from_pcap(
 
 
 class LivePacketSniffer:
-    """Captures live network packets via Scapy and emits aggregated flow windows via callback."""
+    """Captures live network packets via Scapy and emits aggregated flow windows via callback.
+
+    Two threads work together: Scapy's `sniff()` calls `_handle_packet` for every
+    packet, and a background "flusher" thread checks twice a second for finished
+    flows and passes each one to `on_flow` (the detector).
+    """
 
     def __init__(
         self,
@@ -288,6 +333,7 @@ class LivePacketSniffer:
         interface: Optional[str] = config.NETWORK_INTERFACE,
         window_seconds: float = config.FLOW_WINDOW_SECONDS,
     ) -> None:
+        """Store the callback and capture settings; nothing is captured until start()."""
         self.on_flow = on_flow
         self.interface = interface
         self.aggregator = FlowAggregator(window_seconds=window_seconds)
@@ -295,11 +341,13 @@ class LivePacketSniffer:
         self._flush_thread: Optional[threading.Thread] = None
 
     def _handle_packet(self, packet: Any) -> None:
+        """Scapy callback: parse one packet and add it to its flow (non-IP frames are ignored)."""
         record = scapy_packet_to_record(packet)
         if record is not None:
             self.aggregator.add_packet(record)
 
     def _flusher_loop(self) -> None:
+        """Background thread: every 0.5 s, send flows whose window has ended to `on_flow`."""
         while not self._stop_event.is_set():
             time.sleep(0.5)
             for flow in self.aggregator.flush_expired():
@@ -309,10 +357,13 @@ class LivePacketSniffer:
         """Start sniffing packets until KeyboardInterrupt or optional duration elapses."""
         _, _, _, _, sniff, _ = _import_scapy()
         self._stop_event.clear()
+        # daemon=True: the thread never keeps Python running after the main program exits
         self._flush_thread = threading.Thread(target=self._flusher_loop, daemon=True)
         self._flush_thread.start()
 
         try:
+            # prn = per-packet callback; store=False keeps packets out of memory;
+            # stop_filter lets stop() end the capture from another thread
             sniff_kwargs: Dict[str, Any] = {
                 "prn": self._handle_packet,
                 "store": False,
@@ -325,6 +376,7 @@ class LivePacketSniffer:
 
             sniff(**sniff_kwargs)
         finally:
+            # Runs on timeout, Ctrl+C or error, so buffered flows are never lost
             self.stop()
 
     def stop(self) -> None:

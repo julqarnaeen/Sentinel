@@ -13,6 +13,15 @@ Tabs Included:
     2. Model Analytics & Plots   — Displays RF metrics, K-Means profiles & saved PNGs.
     3. Interactive Flow Inspector — Lets you tweak flow features to test predictions live.
     4. Alert Logs & Export       — Searches `logs/alerts.csv` & `logs/alerts.log`.
+
+How Streamlit runs this file (important for reading the code):
+    - Streamlit re-runs this whole script from top to bottom every time the user
+      clicks a button or changes a widget. Each widget call (st.button,
+      st.slider, ...) returns its *current* value during that run.
+    - Anything that must survive between runs (the replayed flow feed, the
+      replay position, the chosen preset) is kept in `st.session_state`.
+    - `@st.cache_resource` / `@st.cache_data` keep the loaded models and the
+      replay CSV in memory, so they are not reloaded on every click.
 """
 
 from __future__ import annotations
@@ -37,6 +46,7 @@ from train_clustering import run_clustering_training
 # ---------------------------------------------------------------------------
 # Page Configuration & Custom Dark SOC Styling
 # ---------------------------------------------------------------------------
+# Must be the first Streamlit call: wide layout and the browser-tab title/icon
 st.set_page_config(
     page_title="Sentinels NIDS — Security Operations Center",
     page_icon="🛡️",
@@ -256,8 +266,10 @@ CUSTOM_CSS = """
 </style>
 """
 
+# Inject the dark theme CSS (unsafe_allow_html lets raw HTML/CSS through)
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
+# One fixed colour per traffic class, used by every chart so colours stay consistent
 CLASS_COLORS = {
     "Benign": "#10B981",
     "DDoS": "#EF4444",
@@ -265,6 +277,7 @@ CLASS_COLORS = {
     "BruteForce": "#A855F7",
 }
 
+# Accent colour per alert severity (verdict box and table highlighting)
 SEVERITY_COLORS = {
     "CRITICAL": "#EF4444",
     "HIGH": "#F97316",
@@ -371,6 +384,7 @@ FLOW_PRESETS: Dict[str, Dict[str, Any]] = {
 # Cached Loaders & Helper Renderers
 # ---------------------------------------------------------------------------
 def models_ready() -> bool:
+    """True when all four trained model files exist in models/."""
     required = [
         config.SCALER_PATH,
         config.KMEANS_MODEL_PATH,
@@ -382,6 +396,11 @@ def models_ready() -> bool:
 
 @st.cache_resource(show_spinner=False)
 def get_detector() -> Optional[SentinelDetector]:
+    """Load the detector once and share it across reruns (None if models are missing).
+
+    cache_resource keeps the same object in memory; the cache is cleared after
+    retraining so the new models are picked up.
+    """
     if not models_ready():
         return None
     return SentinelDetector()
@@ -389,6 +408,7 @@ def get_detector() -> Optional[SentinelDetector]:
 
 @st.cache_data(show_spinner=False)
 def load_simulation_flows() -> List[Dict[str, Any]]:
+    """Load the held-out replay flows (data/processed/simulation_traffic.csv) as dicts, cached."""
     if not config.SIMULATION_DATA_PATH.exists():
         return []
     df = pd.read_csv(config.SIMULATION_DATA_PATH)
@@ -396,6 +416,7 @@ def load_simulation_flows() -> List[Dict[str, Any]]:
 
 
 def load_json_safe(path: Path) -> Dict[str, Any]:
+    """Read a metrics JSON file, or return {} if it has not been created yet."""
     if not path.exists():
         return {}
     with open(path, "r", encoding="utf-8") as fh:
@@ -403,6 +424,7 @@ def load_json_safe(path: Path) -> Dict[str, Any]:
 
 
 def render_kpi_card(label: str, value: str, delta: str, accent: str = "#38BDF8") -> None:
+    """Draw one metric card (label, big value, small caption) styled by the custom CSS."""
     st.markdown(
         f"""
         <div class="kpi-card" style="--accent: {accent};">
@@ -416,6 +438,11 @@ def render_kpi_card(label: str, value: str, delta: str, accent: str = "#38BDF8")
 
 
 def init_session_state() -> None:
+    """Create the values that must persist between reruns, only on the very first run.
+
+    feed_records = rows shown in the live feed; sim_cursor = position in the replay
+    file; preset_name = the Flow Inspector preset currently selected.
+    """
     if "feed_records" not in st.session_state:
         st.session_state.feed_records = []
     if "sim_cursor" not in st.session_state:
@@ -425,6 +452,7 @@ def init_session_state() -> None:
 
 
 def _result_to_row(idx: int, res: DetectionResult) -> Dict[str, Any]:
+    """Turn a DetectionResult into one display row of the live feed table."""
     return {
         "Flow #": idx,
         "Time": res.timestamp,
@@ -442,6 +470,7 @@ def _result_to_row(idx: int, res: DetectionResult) -> Dict[str, Any]:
 
 
 def _style_severity(val: str) -> str:
+    """Return the CSS that colours a table cell according to its severity value."""
     palette = {
         "CRITICAL": "background-color: rgba(239, 68, 68, 0.25); color: #FCA5A5; font-weight: 700;",
         "HIGH": "background-color: rgba(249, 115, 22, 0.22); color: #FDBA74; font-weight: 700;",
@@ -461,7 +490,7 @@ def _render_live_dashboard_content(
     counts = Counter(r["Class"] for r in records)
     alerts = sum(1 for r in records if r["Severity"] != "NORMAL")
     zero_days = sum(1 for r in records if str(r["Verdict"]).startswith("Zero-Day"))
-    threats = counts["DDoS"] + counts["PortScan"] + counts["BruteForce"]
+    threats = counts["DDoS"] + counts["PortScan"] + counts["BruteForce"]  # flows the RF labelled as attacks
     threat_pct = (threats / total * 100.0) if total else 0.0
 
     k1, k2, k3, k4, k5 = st.columns(5)
@@ -545,6 +574,8 @@ def _render_live_dashboard_content(
             '<div class="soc-card-title">📈 Real-Time Isolation Forest Anomaly Score Stream</div>',
             unsafe_allow_html=True,
         )
+        # Only the latest 80 flows, so the chart stays readable; the red dashed line at 0
+        # is the Isolation Forest boundary (below 0 = anomaly)
         tail_df = df_feed.tail(80)
         base = alt.Chart(tail_df).encode(
             x=alt.X("Flow #:Q", title="Flow Sequence #", axis=alt.Axis(labelColor="#94A3B8", titleColor="#94A3B8", gridColor="#1E293B")),
@@ -577,6 +608,7 @@ def _render_live_dashboard_content(
 
     # Filtered live feed table
     st.markdown('<div class="soc-card-title">🚨 Live Intrusion Detection Feed</div>', unsafe_allow_html=True)
+    # Apply the two filters, newest first ([::-1] reverses the order)
     filtered = df_feed[
         df_feed["Severity"].isin(severity_filter) & df_feed["Class"].isin(class_filter)
     ].iloc[::-1]
@@ -596,6 +628,7 @@ def _render_live_dashboard_content(
 # Main Application Layout
 # ---------------------------------------------------------------------------
 def main() -> None:
+    """Build the whole page: sidebar controls, header, and the four tabs."""
     config.ensure_directories()
     init_session_state()
 
@@ -636,6 +669,7 @@ def main() -> None:
         if st.button("🔄 Run Preprocessing", width="stretch"):
             with st.spinner("Cleaning dataset, splitting 80/20 & fitting StandardScaler..."):
                 run_preprocessing()
+            # New replay data was written, so drop cached copies and redraw the page
             st.cache_data.clear()
             st.toast("Preprocessing complete!", icon="✅")
             st.rerun()
@@ -646,6 +680,7 @@ def main() -> None:
                     run_preprocessing()
                 run_clustering_training()
                 run_classifier_training()
+            # Clear caches so the freshly trained models and metrics are loaded
             st.cache_resource.clear()
             st.cache_data.clear()
             st.toast("Training complete! Plots & models updated.", icon="🎯")
@@ -658,6 +693,7 @@ def main() -> None:
             type=["csv"],
             label_visibility="collapsed",
         )
+        # The upload is only saved; the user then runs preprocessing and training on it
         if uploaded is not None:
             dest = config.RAW_DATA_DIR / uploaded.name
             dest.write_bytes(uploaded.getvalue())
@@ -688,6 +724,7 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
+    # Without trained models the tabs cannot work, so stop here with instructions
     if not ready or detector is None:
         st.warning(
             "Trained models were not found in `models/`. Click **Train All ML Models** in the sidebar "
@@ -737,15 +774,18 @@ def main() -> None:
                 default=config.TARGET_CLASSES,
             )
 
+        # Button handlers. st.button returns True only in the rerun triggered by its click.
         if reset_btn:
             st.session_state.feed_records = []
             st.session_state.sim_cursor = 0
             st.rerun()
 
+        # Empty slot that is redrawn after every flow, which animates the stream
         live_placeholder = st.empty()
 
         if step_btn and sim_flows:
             for _ in range(15):
+                # The modulo wraps around to the start when the replay file runs out
                 idx = st.session_state.sim_cursor % len(sim_flows)
                 flow = dict(sim_flows[idx])
                 flow["timestamp"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
@@ -773,9 +813,10 @@ def main() -> None:
                     (step_i + 1) / stream_count,
                     text=f"Analyzing flow #{st.session_state.sim_cursor} ({step_i + 1}/{stream_count})...",
                 )
-                time.sleep(stream_delay)
+                time.sleep(stream_delay)  # pause so the stream is visible to the audience
             progress.empty()
         else:
+            # No streaming this run: just draw the current feed
             with live_placeholder.container():
                 _render_live_dashboard_content(
                     st.session_state.feed_records,
@@ -787,6 +828,7 @@ def main() -> None:
     # TAB 2: MODEL ANALYTICS & PLOTS
     # =====================================================================
     with tab_analytics:
+        # Everything here is read from files written during training; nothing is recomputed
         eval_metrics = load_json_safe(config.EVALUATION_METRICS_PATH)
         clust_metrics = load_json_safe(config.CLUSTERING_METRICS_PATH)
         cluster_profiles = load_json_safe(config.CLUSTER_PROFILES_PATH)
@@ -928,6 +970,9 @@ def main() -> None:
             fin_cnt = st.number_input("FIN Flag Count", min_value=0, max_value=100, value=int(preset["fin_flag_count"]))
             psh_cnt = st.number_input("PSH Flag Count", min_value=0, max_value=1000, value=int(preset["psh_flag_count"]))
 
+        # Every widget change reruns the script, so the flow below is rebuilt and
+        # re-analysed immediately: the verdict updates live as values are edited.
+        # The IPs are display-only; the models only use the 15 features.
         custom_flow = {
             "src_ip": "203.0.113.42" if selected_preset != "Normal HTTPS Browsing" else "192.168.1.25",
             "dst_ip": "10.0.0.10",
@@ -950,7 +995,8 @@ def main() -> None:
 
         res = detector.analyze_flow(custom_flow, log_alert=log_custom)
 
-        # Compute full RF probability distribution for bar chart
+        # Compute full RF probability distribution for bar chart (analyze_flow only
+        # returns the top class, so the scaler and forest are called directly here)
         raw_df = pd.DataFrame(
             [{col: float(custom_flow[col]) for col in config.FEATURE_COLUMNS}],
             columns=config.FEATURE_COLUMNS,
@@ -1031,6 +1077,7 @@ def main() -> None:
                     width="stretch",
                 )
         with l_head3:
+            # Deletes both log files and recreates an empty CSV with its header row
             if st.button("🗑 Clear Logs", width="stretch"):
                 if config.ALERTS_CSV_PATH.exists():
                     config.ALERTS_CSV_PATH.unlink()
@@ -1042,6 +1089,7 @@ def main() -> None:
 
         if config.ALERTS_CSV_PATH.exists():
             alerts_df = pd.read_csv(config.ALERTS_CSV_PATH)
+            # Case-insensitive text search across every column of every alert
             if search_ip.strip():
                 mask = alerts_df.astype(str).apply(
                     lambda col: col.str.contains(search_ip.strip(), case=False, na=False)
@@ -1061,7 +1109,7 @@ def main() -> None:
 
         st.markdown('<div class="soc-card-title">🖥️ Raw Security Log (`logs/alerts.log`)</div>', unsafe_allow_html=True)
         if config.ALERTS_LOG_PATH.exists():
-            log_lines = config.ALERTS_LOG_PATH.read_text(encoding="utf-8").splitlines()[-60:]
+            log_lines = config.ALERTS_LOG_PATH.read_text(encoding="utf-8").splitlines()[-60:]  # last 60 lines
             log_text = "\n".join(reversed(log_lines)) if log_lines else "Log file is empty."
             st.markdown(f'<div class="log-terminal">{log_text}</div>', unsafe_allow_html=True)
         else:

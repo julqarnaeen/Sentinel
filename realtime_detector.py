@@ -51,6 +51,7 @@ from feature_extractor import LivePacketSniffer, extract_flows_from_pcap
 
 console = Console()
 
+# Column order of logs/alerts.csv (also read by the dashboard's Alert Logs tab)
 ALERT_CSV_HEADERS = [
     "timestamp",
     "src_ip",
@@ -71,7 +72,13 @@ ALERT_CSV_HEADERS = [
 
 @dataclass
 class DetectionResult:
-    """Structured output returned by Sentinels for each analyzed network flow."""
+    """Structured output returned by Sentinels for each analyzed network flow.
+
+    Holds the flow's identity (time, IPs, port, protocol), what each model said
+    (RF class + confidence, K-Means cluster + risk tier, Isolation Forest flag +
+    score) and the fused result (severity + verdict). `ground_truth` is the real
+    label when replaying labelled data, so predictions can be compared with it.
+    """
 
     timestamp: str
     src_ip: str
@@ -93,6 +100,7 @@ class SentinelDetector:
     """Hybrid NIDS engine combining StandardScaler + K-Means + Isolation Forest + Random Forest."""
 
     def __init__(self) -> None:
+        """Load the four trained models (and cluster risk profiles) saved by the trainers."""
         config.ensure_directories()
         self._validate_artifacts()
 
@@ -111,6 +119,7 @@ class SentinelDetector:
 
     @staticmethod
     def _validate_artifacts() -> None:
+        """Fail early with a clear message if any trained model file is missing."""
         required = [
             config.SCALER_PATH,
             config.KMEANS_MODEL_PATH,
@@ -126,16 +135,25 @@ class SentinelDetector:
 
     @staticmethod
     def _ensure_alert_log_headers() -> None:
+        """Create logs/alerts.csv with its header row the first time the detector runs."""
         if not config.ALERTS_CSV_PATH.exists():
             with open(config.ALERTS_CSV_PATH, "w", newline="", encoding="utf-8") as fh:
                 writer = csv.writer(fh)
                 writer.writerow(ALERT_CSV_HEADERS)
 
     def analyze_flow(self, flow: Dict[str, Any], log_alert: bool = True) -> DetectionResult:
-        """Scale a single flow and run both unsupervised and supervised engines."""
+        """Scale a single flow and run both unsupervised and supervised engines.
+
+        `flow` is a dict with the 15 feature columns (extra keys such as IPs are
+        only used for display). Returns a DetectionResult; when `log_alert` is True,
+        any non-NORMAL result is also appended to the alert logs.
+        """
+        # Missing features default to 0 and negatives are clipped, exactly as in training
+        # (log1p in the scaler cannot handle values below -1).
         feature_row = {col: max(0.0, float(flow.get(col, 0.0))) for col in config.FEATURE_COLUMNS}
         raw_df = pd.DataFrame([feature_row], columns=config.FEATURE_COLUMNS)
 
+        # Same log1p + StandardScaler transform that was fitted on the training data
         scaled_array = self.scaler.transform(raw_df)
         scaled_df = pd.DataFrame(scaled_array, columns=config.FEATURE_COLUMNS)
 
@@ -149,11 +167,18 @@ class SentinelDetector:
 
         # 2. Supervised Engine: Random Forest Classifier
         probs = self.rf_classifier.predict_proba(scaled_df)[0]
+        # Class probabilities = share of the trees voting for each class; take the top one
         best_idx = int(probs.argmax())
         predicted_class = str(self.rf_classifier.classes_[best_idx])
         confidence = float(probs[best_idx])
 
-        # 3. Hybrid Fusion Logic
+        # 3. Hybrid Fusion Logic: combine both engines into one severity level.
+        #    - RF says attack, Isolation Forest flags an anomaly, and the class is
+        #      DDoS or RF confidence >= 0.85                                         -> CRITICAL
+        #    - RF says attack, with the anomaly flag or confidence >= 0.70           -> HIGH
+        #    - RF says attack with low confidence                                    -> MEDIUM
+        #    - RF says Benign but the flow is a clear outlier (score < -0.02)        -> MEDIUM zero-day
+        #    - otherwise                                                             -> NORMAL
         if predicted_class != "Benign":
             if is_anomaly and (predicted_class == "DDoS" or confidence >= 0.85):
                 severity = "CRITICAL"
@@ -194,6 +219,7 @@ class SentinelDetector:
             ground_truth=str(flow.get(config.LABEL_COLUMN, "")),
         )
 
+        # Only suspicious flows are logged, so the log files stay small and useful
         if log_alert and result.severity != "NORMAL":
             self._log_alert(result)
 
@@ -241,15 +267,17 @@ class _DashboardState:
     """Maintains rolling statistics and recent flows for the real-time Rich UI."""
 
     def __init__(self, mode_label: str, max_recent: int = 18) -> None:
+        """Start empty counters; only the latest `max_recent` flows are kept for the table."""
         self.mode_label = mode_label
         self.total_flows = 0
         self.alerts_logged = 0
         self.zero_day_count = 0
         self.class_counts: Counter[str] = Counter()
-        self.recent: Deque[DetectionResult] = deque(maxlen=max_recent)
+        self.recent: Deque[DetectionResult] = deque(maxlen=max_recent)  # oldest entries drop off automatically
         self.start_time = time.time()
 
     def record(self, res: DetectionResult) -> None:
+        """Update the counters with one analysed flow and put it at the top of the feed."""
         self.total_flows += 1
         self.class_counts[res.predicted_class] += 1
         if res.severity != "NORMAL":
@@ -259,8 +287,9 @@ class _DashboardState:
         self.recent.appendleft(res)
 
     def render(self) -> Layout:
+        """Build the full-screen layout: a one-line telemetry summary above the flow table."""
         elapsed = max(time.time() - self.start_time, 0.01)
-        fps = self.total_flows / elapsed
+        fps = self.total_flows / elapsed  # flows analysed per second
 
         summary_text = (
             f"[bold cyan]Mode:[/bold cyan] {self.mode_label}   |   "
@@ -339,6 +368,7 @@ def _print_result_line(r: DetectionResult) -> None:
 
 
 def _print_final_summary(state: _DashboardState) -> None:
+    """Print the end-of-session table: flows per class, zero-day count and log locations."""
     summary = Table(title="Sentinels Detection Session Summary", show_header=True)
     summary.add_column("Metric", style="bold cyan")
     summary.add_column("Value", justify="right")
@@ -364,7 +394,13 @@ def run_simulation(
     limit: Optional[int] = None,
     no_live_ui: bool = False,
 ) -> Dict[str, Any]:
-    """Replay flows from simulation CSV or a PCAP file through the real-time detection engine."""
+    """Replay flows from simulation CSV or a PCAP file through the real-time detection engine.
+
+    By default it replays data/processed/simulation_traffic.csv: the unscaled test
+    flows saved by preprocessing, which the models never saw during training.
+    `delay` pauses between flows so the replay looks like live traffic. Returns a
+    small summary dictionary (used by the tests).
+    """
     detector = SentinelDetector()
     console.rule("[bold yellow]Sentinels — Stage 3: Real-Time NIDS (Simulated Replay Mode)[/bold yellow]")
 
@@ -388,12 +424,15 @@ def run_simulation(
         flows = flows[:limit]
 
     state = _DashboardState(mode_label=mode_label)
+    # The full-screen Rich UI needs a real terminal; when output is piped to a file
+    # (or --no-live-ui is given) print one scrolling line per flow instead.
     use_live = sys.stdout.isatty() and not no_live_ui
 
     try:
         if use_live:
             with Live(state.render(), console=console, refresh_per_second=6) as live:
                 for flow in flows:
+                    # Stamp each replayed flow with the current time, as if it had just arrived
                     flow["timestamp"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
                     result = detector.analyze_flow(flow)
                     state.record(result)
@@ -426,7 +465,12 @@ def run_live(
     duration: Optional[float] = None,
     no_live_ui: bool = False,
 ) -> Dict[str, Any]:
-    """Capture live network packets on an interface and detect intrusions in real time."""
+    """Capture live network packets on an interface and detect intrusions in real time.
+
+    The sniffer calls the `_on_flow...` callback for every finished flow window, so
+    detection runs as traffic arrives. Needs root/Administrator rights and
+    libpcap/Npcap. Runs until Ctrl+C, or for `duration` seconds if given.
+    """
     detector = SentinelDetector()
     console.rule("[bold red]Sentinels — Stage 3: Real-Time NIDS (Live Sniffing Mode)[/bold red]")
 
@@ -442,6 +486,7 @@ def run_live(
     if use_live:
         with Live(state.render(), console=console, refresh_per_second=4) as live:
             def _on_flow(flow: Dict[str, Any]) -> None:
+                """Called by the sniffer's flusher thread for each finished flow."""
                 res = detector.analyze_flow(flow)
                 state.record(res)
                 live.update(state.render())
@@ -461,6 +506,7 @@ def run_live(
                 ) from exc
     else:
         def _on_flow_plain(flow: Dict[str, Any]) -> None:
+            """Same as _on_flow, but prints a scrolling line instead of updating the UI."""
             res = detector.analyze_flow(flow)
             state.record(res)
             _print_result_line(res)
@@ -489,4 +535,5 @@ def run_live(
 
 
 if __name__ == "__main__":
+    # Running this file directly gives a quick 50-flow replay demo
     run_simulation(limit=50)
