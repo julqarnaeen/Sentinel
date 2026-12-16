@@ -46,7 +46,18 @@ def _generate_class_flows(
     n_samples: int,
     rng: np.random.Generator,
 ) -> pd.DataFrame:
-    """Generate realistic network flow feature distributions modeled after CICIDS2017."""
+    """Generate realistic network flow feature distributions modeled after CICIDS2017.
+
+    Each class draws its features from hand-chosen probability distributions
+    (log-normal durations, Poisson flag counts, ...) that mimic how that traffic
+    type behaves. Rates such as bytes/s are then *derived* from the drawn packet
+    counts and durations, so the features stay physically consistent.
+
+    Limitation: these distributions are simpler than real traffic. Models score
+    higher here than on CICIDS2017, and the zero-day test works far better on this
+    data than on real flows (see LAB_REPORT.md Section 4.6), so use it to check the
+    pipeline runs, not to report results.
+    """
     if label == "Benign":
         # Benign traffic: standard web/DNS/mail ports, balanced forward & backward
         # packets, varied payload sizes, and normal TCP handshake/teardown flags.
@@ -178,7 +189,8 @@ def _generate_class_flows(
         }
     )
 
-    # Inject a tiny amount of realistic measurement noise (~2%)
+    # Inject a little multiplicative measurement noise (normal, 4% standard deviation)
+    # so no two flows are exact copies; np.maximum keeps values non-negative.
     noise_cols = [
         "flow_duration",
         "packet_length_mean",
@@ -199,12 +211,13 @@ def generate_synthetic_dataset(
 ) -> pd.DataFrame:
     """Generate and persist a realistic synthetic CICIDS2017-style flow dataset."""
     config.ensure_directories()
-    rng = np.random.default_rng(seed)
+    rng = np.random.default_rng(seed)  # seeded generator -> identical dataset on every run
     frames = [
         _generate_class_flows(label, count, rng)
         for label, count in config.SYNTHETIC_CLASS_COUNTS.items()
     ]
     df = pd.concat(frames, ignore_index=True)
+    # Shuffle so the classes are mixed rather than stored in blocks
     df = df.sample(frac=1.0, random_state=seed).reset_index(drop=True)
     df.to_csv(output_path, index=False)
     console.print(
@@ -223,12 +236,15 @@ def _discover_raw_datasets(raw_dir: Path) -> List[Path]:
     all_files = sorted(
         list(raw_dir.glob("*.csv")) + list(raw_dir.glob("*.parquet"))
     )
+    # A previously generated synthetic file is only used when no real dataset is present
     external_files = [p for p in all_files if p.name != config.SYNTHETIC_DATASET_PATH.name]
     return external_files if external_files else all_files
 
 
 def _normalize_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
     """Map raw CSV columns (CICIDS2017 or custom) into Sentinels' 15-feature canonical schema."""
+    # Step 1: rename columns. CICIDS2017 headers have leading spaces and mixed case
+    # (" Destination Port"), so each header is stripped and lower-cased before lookup.
     rename_map = {}
     for col in raw_df.columns:
         normalized_key = col.strip().lower()
@@ -253,12 +269,13 @@ def _normalize_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
         is_udp_port = df["destination_port"].isin(udp_ports) if "destination_port" in df.columns else pd.Series(False, index=df.index)
         df["protocol"] = np.where(is_udp_port & (~has_tcp_flags), 17.0, 6.0)
 
-    # Ensure every required feature column exists
+    # Step 2: every one of the 15 model features must now be present
     missing_features = [c for c in config.FEATURE_COLUMNS if c not in df.columns]
     if missing_features:
         raise ValueError(f"Dataset is missing required feature columns: {missing_features}")
 
-    # Normalize and filter target labels
+    # Step 3: map raw labels (e.g. "SSH-Patator") to the 4 classes; labels that are not
+    # in RAW_LABEL_MAPPING become NaN and those rows are dropped.
     df[config.LABEL_COLUMN] = (
         df[config.LABEL_COLUMN]
         .astype(str)
@@ -268,10 +285,11 @@ def _normalize_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
     )
     df = df.dropna(subset=[config.LABEL_COLUMN])
 
-    # Keep only canonical columns
+    # Step 4: keep only the 15 features + label (CICIDS2017 has ~79 columns)
     df = df[config.FEATURE_COLUMNS + [config.LABEL_COLUMN]].copy()
 
-    # Coerce features to numeric and strip Inf / NaN rows
+    # Step 5: force numeric types and drop rows with NaN or +/-Inf. CICIDS2017 contains
+    # "Infinity" in Flow Bytes/s when a flow's duration is 0 (division by zero).
     for col in config.FEATURE_COLUMNS:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
@@ -302,7 +320,13 @@ def _normalize_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _balance_classes(df: pd.DataFrame, max_per_class: int, seed: int) -> pd.DataFrame:
-    """Cap overly large classes so training remains balanced and responsive."""
+    """Cap overly large classes so training remains balanced and responsive.
+
+    Classes larger than `max_per_class` are randomly down-sampled; smaller classes
+    are kept whole (no oversampling). Balanced data stops the classifier from simply
+    favouring the majority class, but note that real networks are mostly benign,
+    so accuracy on balanced data is not the same as accuracy in deployment.
+    """
     balanced_parts = []
     for label, group in df.groupby(config.LABEL_COLUMN):
         if len(group) > max_per_class:
@@ -316,7 +340,12 @@ def _balance_classes(df: pd.DataFrame, max_per_class: int, seed: int) -> pd.Data
 
 
 def _attach_simulation_metadata(raw_test_df: pd.DataFrame, seed: int) -> pd.DataFrame:
-    """Attach realistic source/destination IPs so --detect-sim mirrors live network telemetry."""
+    """Attach realistic source/destination IPs so --detect-sim mirrors live network telemetry.
+
+    The flow datasets used here contain no IP addresses, so the replay invents them
+    purely for display: benign flows come from internal 192.168.1.x hosts, attacks
+    from a small pool of external addresses. The models never see these IPs.
+    """
     rng = np.random.default_rng(seed + 101)
     n = len(raw_test_df)
     labels = raw_test_df[config.LABEL_COLUMN].values
@@ -355,7 +384,12 @@ def run_preprocessing(
     raw_dir: Optional[Path] = None,
     force_synthetic: bool = False,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, StandardScaler]:
-    """Execute full preprocessing: load -> clean -> balance -> split -> scale -> save."""
+    """Execute full preprocessing: load -> clean -> balance -> split -> scale -> save.
+
+    Returns the scaled train and test DataFrames and the fitted scaler. The same
+    results are also written to data/processed/ and models/scaler.joblib so the
+    training stages can run later as separate commands.
+    """
     config.ensure_directories()
     source_dir = raw_dir if raw_dir is not None else config.RAW_DATA_DIR
 
@@ -402,7 +436,8 @@ def run_preprocessing(
     dist_table.add_row("[bold]Total[/bold]", f"[bold]{total_rows:,}[/bold]", "[bold]100.0%[/bold]")
     console.print(dist_table)
 
-    # Stratified train/test split
+    # Stratified train/test split: `stratify=y` keeps the same class proportions in
+    # both parts, so every class is represented in the test set.
     X = balanced_df[config.FEATURE_COLUMNS]
     y = balanced_df[config.LABEL_COLUMN]
 
@@ -445,7 +480,7 @@ def run_preprocessing(
     test_df = X_test_scaled.copy()
     test_df[config.LABEL_COLUMN] = y_test.values
 
-    # Persist artifacts
+    # Persist artifacts so the training stages and the detector can load them later
     train_df.to_csv(config.TRAIN_DATA_PATH, index=False)
     test_df.to_csv(config.TEST_DATA_PATH, index=False)
     joblib.dump(scaler, config.SCALER_PATH)

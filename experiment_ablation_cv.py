@@ -68,6 +68,7 @@ console = Console()
 ABLATION_JSON_PATH: Path = config.LOGS_DIR / "ablation_cv_results.json"
 ABLATION_REPORT_PATH: Path = config.LOGS_DIR / "ablation_cv_report.md"
 
+# The two features that carry port information (protocol is derived from the port)
 PORT_FEATURES: List[str] = ["destination_port", "protocol"]
 
 # Feature sets compared in the ablation (name -> (description, columns))
@@ -115,6 +116,7 @@ def load_clean_dataset(raw_dir: Optional[Path] = None, force_synthetic: bool = F
 
 def build_dataset_variants(clean_df: pd.DataFrame, seed: int) -> Dict[str, pd.DataFrame]:
     """Return the 'original' and 'deduplicated' balanced datasets."""
+    # Two rows count as duplicates only if all 15 features AND the label are identical
     subset = config.FEATURE_COLUMNS + [config.LABEL_COLUMN]
     deduped = clean_df.drop_duplicates(subset=subset).reset_index(drop=True)
     return {
@@ -127,7 +129,11 @@ def build_dataset_variants(clean_df: pd.DataFrame, seed: int) -> Dict[str, pd.Da
 # Model & cross-validation
 # ---------------------------------------------------------------------------
 def build_model(n_estimators: int, seed: int) -> Pipeline:
-    """Same preprocessing and Random Forest settings as the main pipeline."""
+    """Same preprocessing and Random Forest settings as the main pipeline.
+
+    Wrapping scaler + model in one Pipeline means `fit` learns the scaling from the
+    fold's training rows only, which is what keeps cross-validation leak-free.
+    """
     return Pipeline(
         steps=[
             ("log1p", FunctionTransformer(np.log1p, feature_names_out="one-to-one")),
@@ -155,7 +161,12 @@ def cross_validate_feature_set(
     n_estimators: int,
     seed: int,
 ) -> Dict[str, object]:
-    """Run stratified k-fold CV for one feature set and return fold + summary metrics."""
+    """Run stratified k-fold CV for one feature set and return fold + summary metrics.
+
+    The data is split into `n_folds` parts with the same class mix; each part is
+    the test set once while the model trains on the rest. Feature importances are
+    averaged over the folds.
+    """
     X = df[columns]
     y = df[config.LABEL_COLUMN].values
     classes = [c for c in config.TARGET_CLASSES if c in set(y)]
@@ -181,6 +192,7 @@ def cross_validate_feature_set(
         importances += model.named_steps["rf"].feature_importances_
 
     def _summary(values: List[float]) -> Dict[str, float]:
+        """Mean and sample standard deviation (ddof=1) of the per-fold values."""
         arr = np.asarray(values, dtype=float)
         return {"mean": float(arr.mean()), "std": float(arr.std(ddof=1)) if len(arr) > 1 else 0.0}
 
@@ -204,6 +216,7 @@ def cross_validate_feature_set(
 # Reporting
 # ---------------------------------------------------------------------------
 def _fmt(stat: Dict[str, float], pct: bool = False) -> str:
+    """Format a {mean, std} pair as "mean ± std" (as a percentage when pct=True)."""
     if pct:
         return f"{stat['mean'] * 100:.2f}% ± {stat['std'] * 100:.2f}"
     return f"{stat['mean']:.4f} ± {stat['std']:.4f}"
@@ -246,6 +259,7 @@ def render_markdown(results: Dict[str, object]) -> str:
 
 
 def _print_table(variant: str, info: Dict[str, object]) -> None:
+    """Print accuracy and macro F1 per feature set for one dataset variant."""
     table = Table(title=f"Ablation + {info['n_folds']}-fold CV — {variant} data", show_header=True)
     table.add_column("Feature set", style="bold cyan")
     table.add_column("Accuracy", justify="right")
@@ -273,6 +287,7 @@ def run_ablation_cv(
 
     started = time.time()
     clean_df = load_clean_dataset(raw_dir, force_synthetic)
+    # Recorded in the report so results from synthetic data are never mistaken for real ones
     using_real = bool(_discover_raw_datasets(raw_dir or config.RAW_DATA_DIR)) and not force_synthetic
     variants = build_dataset_variants(clean_df, seed)
 
@@ -323,6 +338,7 @@ def run_ablation_cv(
 
 
 def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    """Command-line options when this file is run directly (python experiment_ablation_cv.py)."""
     parser = argparse.ArgumentParser(description="Port ablation + stratified k-fold CV experiment")
     parser.add_argument("--folds", type=int, default=5, help="Number of CV folds (default 5)")
     parser.add_argument("--trees", type=int, default=config.RF_N_ESTIMATORS, help="Random Forest trees")

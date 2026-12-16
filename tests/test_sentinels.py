@@ -10,6 +10,12 @@ Covers:
     4. Trained hybrid engine (`SentinelDetector`) inference, zero-day fusion,
        and dry-run isolation (`log_alert=False`).
     5. CLI entry point (`main.py`).
+    6. Port ablation + cross-validation experiment (on synthetic data, small settings).
+    7. Leave-one-attack-out zero-day experiment (on synthetic data, small settings).
+
+Run with:  python -m pytest tests/test_sentinels.py -v
+Test 4 needs trained models and is skipped until `python main.py --preprocess`
+and `python main.py --train` have been run.
 """
 
 from __future__ import annotations
@@ -43,6 +49,8 @@ from realtime_detector import SentinelDetector
 # ---------------------------------------------------------------------------
 def test_cicids2017_column_and_label_normalization():
     """Verify messy CICIDS2017 headers, missing Protocol, Inf/NaN, and Patator labels."""
+    # Six hand-made rows in the real CICIDS2017 format: leading spaces in the headers,
+    # no Protocol column, one Infinity value (row 5) and raw attack labels.
     raw = pd.DataFrame(
         {
             " Destination Port": [80, 53, 22, 21, 80, 443],
@@ -87,6 +95,8 @@ def test_flow_aggregator_bidirectional_window():
     """Verify forward + reverse packets aggregate into one flow and compute all 15 features."""
     agg = FlowAggregator(window_seconds=2.0)
 
+    # A tiny TCP conversation: client 192.168.1.10 opens a connection to web server 10.0.0.80.
+    # PacketRecord arguments: timestamp, src_ip, dst_ip, src_port, dst_port, protocol, length.
     # Forward SYN
     agg.add_packet(PacketRecord(1000.00, "192.168.1.10", "10.0.0.80", 51234, 80, 6, 60, syn=1))
     # Reverse SYN-ACK (matched via reverse key)
@@ -94,7 +104,7 @@ def test_flow_aggregator_bidirectional_window():
     # Forward HTTP GET (PSH+ACK)
     agg.add_packet(PacketRecord(1000.10, "192.168.1.10", "10.0.0.80", 51234, 80, 6, 480, ack=1, psh=1))
 
-    # Window hasn't expired yet at t=1001.0
+    # The flow started at t=1000.0 with a 2 s window, so it is still open at t=1001.0
     assert agg.flush_expired(now=1001.0) == []
 
     # Window expires at t=1002.5
@@ -122,6 +132,7 @@ def test_flow_aggregator_bidirectional_window():
 # ---------------------------------------------------------------------------
 def test_scapy_packet_parsing_and_pcap_replay(tmp_path: Path):
     """Craft real TCP/UDP IP packets with Scapy, write a .pcap, and extract flows."""
+    # Skip (rather than fail) on machines where Scapy is not installed
     scapy_all = pytest.importorskip("scapy.all")
     IP = scapy_all.IP
     TCP = scapy_all.TCP
@@ -144,6 +155,8 @@ def test_scapy_packet_parsing_and_pcap_replay(tmp_path: Path):
     assert rec_udp.protocol == 17
     assert rec_udp.dst_port == 53
 
+    # Round trip: write both packets to a real .pcap file, then read it back into flows.
+    # tmp_path is a temporary folder pytest creates (and deletes) for this test.
     pcap_file = tmp_path / "sample_test.pcap"
     wrpcap(str(pcap_file), [pkt_tcp, pkt_udp])
 

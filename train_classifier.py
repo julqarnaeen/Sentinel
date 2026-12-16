@@ -52,7 +52,7 @@ console = Console()
 
 
 def _load_processed_data() -> Tuple[pd.DataFrame, pd.DataFrame]:
-    """Load preprocessed, scaled training and test datasets."""
+    """Load the scaled train/test CSVs written by data_preprocessing.py (Stage 1)."""
     if not config.TRAIN_DATA_PATH.exists() or not config.TEST_DATA_PATH.exists():
         raise FileNotFoundError(
             "Preprocessed datasets not found. Run `python main.py --preprocess` first."
@@ -68,7 +68,12 @@ def _plot_confusion_matrix(
     labels: list[str],
     accuracy: float,
 ) -> None:
-    """Export a clean annotated Confusion Matrix heatmap."""
+    """Export a clean annotated Confusion Matrix heatmap.
+
+    Rows are the true classes, columns the predicted classes: the diagonal holds the
+    correct predictions and every off-diagonal cell is one kind of mistake (e.g. the
+    Benign row / BruteForce column counts benign flows wrongly flagged as attacks).
+    """
     cm = confusion_matrix(y_true, y_pred, labels=labels)
     sns.set_theme(style="white")
     fig, ax = plt.subplots(figsize=(8, 6.5), dpi=150)
@@ -100,9 +105,15 @@ def _plot_confusion_matrix(
 
 
 def _plot_feature_importance(model: RandomForestClassifier) -> None:
-    """Export a horizontal bar chart of Random Forest feature importances."""
+    """Export a horizontal bar chart of Random Forest feature importances.
+
+    Importance = how much a feature reduces Gini impurity across all splits of all
+    trees, normalised to sum to 1. A high value means the trees rely on it often;
+    it does not prove the feature *causes* the class (see the port ablation in
+    LAB_REPORT.md Section 4.5).
+    """
     importances = model.feature_importances_
-    order = np.argsort(importances)
+    order = np.argsort(importances)  # ascending, so the most important bar is drawn on top
     sorted_features = [config.FEATURE_COLUMNS[i] for i in order]
     sorted_scores = importances[order]
 
@@ -114,6 +125,7 @@ def _plot_feature_importance(model: RandomForestClassifier) -> None:
     ax.set_xlabel("Importance Score (Gini Reduction)", fontsize=10)
     ax.set_ylabel("Network Flow Feature", fontsize=10)
 
+    # Extra x-axis room so the value labels next to each bar fit inside the plot
     ax.set_xlim(0, float(sorted_scores.max()) * 1.16)
     for idx, val in enumerate(sorted_scores):
         ax.text(val + 0.003, idx, f"{val:.3f}", va="center", fontsize=8.5)
@@ -124,7 +136,13 @@ def _plot_feature_importance(model: RandomForestClassifier) -> None:
 
 
 def run_classifier_training() -> Dict[str, Any]:
-    """Train Random Forest classifier, evaluate metrics, save model and visual reports."""
+    """Train Random Forest classifier, evaluate metrics, save model and visual reports.
+
+    Steps: load the scaled split -> fit the forest on the training part -> predict
+    the held-out test part -> compute accuracy and per-class precision/recall/F1 ->
+    save the model, two plots and a JSON summary (shown in the dashboard).
+    Returns that summary as a dictionary.
+    """
     config.ensure_directories()
     console.rule("[bold green]Sentinels — Stage 2B: Supervised Attack Classification[/bold green]")
 
@@ -139,6 +157,9 @@ def run_classifier_training() -> Dict[str, Any]:
         f"(n_estimators={config.RF_N_ESTIMATORS}, max_depth={config.RF_MAX_DEPTH})...[/cyan]"
     )
 
+    # Hyperparameters come from config.py. class_weight="balanced" weights each class
+    # inversely to its size, so the smaller BruteForce class counts as much as the
+    # others; n_jobs=-1 trains the trees on all CPU cores in parallel.
     clf = RandomForestClassifier(
         n_estimators=config.RF_N_ESTIMATORS,
         max_depth=config.RF_MAX_DEPTH,
@@ -154,6 +175,9 @@ def run_classifier_training() -> Dict[str, Any]:
     # Determine present target classes in canonical order
     present_labels = [c for c in config.TARGET_CLASSES if c in set(y_test.unique()) | set(y_train.unique())]
 
+    # Macro averages give every class equal weight, regardless of how many flows it has.
+    # Precision = of the flows predicted as a class, how many really were;
+    # recall = of the flows of a class, how many were found; F1 = their harmonic mean.
     acc = float(accuracy_score(y_test, y_pred))
     prec_macro = float(precision_score(y_test, y_pred, average="macro", zero_division=0))
     rec_macro = float(recall_score(y_test, y_pred, average="macro", zero_division=0))
@@ -198,7 +222,8 @@ def run_classifier_training() -> Dict[str, Any]:
     )
     console.print(metrics_table)
 
-    # Save trained classifier, plots, and JSON metrics
+    # Save trained classifier, plots, and JSON metrics (joblib stores the whole fitted
+    # model, so realtime_detector.py can load it without retraining)
     joblib.dump(clf, config.RF_CLASSIFIER_PATH)
     _plot_confusion_matrix(y_test, y_pred, labels=present_labels, accuracy=acc)
     _plot_feature_importance(clf)
@@ -217,6 +242,7 @@ def run_classifier_training() -> Dict[str, Any]:
             }
             for cls in present_labels
         },
+        # Eight most important features, highest first
         "top_features": [
             {"feature": feat, "importance": round(float(imp), 4)}
             for feat, imp in sorted(
