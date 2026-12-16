@@ -140,6 +140,7 @@ Sentinel/
 ├── realtime_detector.py    # Hybrid real-time detection engine, alert logger & Rich CLI dashboard
 ├── main.py                 # Unified CLI entry point
 ├── experiment_ablation_cv.py # Port ablation + stratified k-fold cross-validation experiment
+├── experiment_zero_day.py  # Leave-one-attack-out zero-day detection test
 └── dashboard.py            # Dark-mode Streamlit SOC web dashboard
 ```
 
@@ -202,6 +203,12 @@ python main.py --ablation
 ```
 Results are saved to `logs/ablation_cv_report.md` (Markdown tables) and `logs/ablation_cv_results.json`. See Section 4.5 of `LAB_REPORT.md` for the findings.
 
+To test zero-day detection, hold out each attack class in turn and check whether the system still raises an alert on it (about 8 minutes):
+```bash
+python main.py --zero-day
+```
+Results: `logs/zero_day_report.md` and `logs/zero_day_results.json` (findings in Section 4.6 of `LAB_REPORT.md`).
+
 ### Step 5: Run Automated Tests (Optional)
 ```bash
 python -m pytest tests/test_sentinels.py -v
@@ -226,9 +233,10 @@ Trained & evaluated on **58,832 balanced flows** from the official **CICIDS2017*
 | **Random Forest Macro F1-Score** | **`0.9987`** (Benign `0.9977` · DDoS `0.9988` · PortScan `0.9998` · BruteForce `0.9986`) |
 | **K-Means Silhouette Score (`k=4`)** | **`0.4862`** (all 4 classes separated into distinct unsupervised clusters) |
 | **Isolation Forest Benign FPR** | **`5.0%`** (baseline novelty detector for zero-day anomalies) |
+| **Unseen-attack detection (leave-one-attack-out)** | **`0–5%`** at the shipped threshold — zero-day detection does not yet work on real data (see `LAB_REPORT.md` §4.6) |
 | **5-Fold CV Accuracy (all features)** | **`99.90% ± 0.03`** |
 | **5-Fold CV Accuracy without port & protocol** | **`98.40% ± 0.14`** (`99.51%` on deduplicated data; port alone gives `96.03%`) |
-| **Automated Test Suite (`pytest`)** | **6 tests** (`python -m pytest tests/test_sentinels.py -v`); the trained-model test is skipped until you run `--preprocess` and `--train` |
+| **Automated Test Suite (`pytest`)** | **7 tests** (`python -m pytest tests/test_sentinels.py -v`); the trained-model test is skipped until you run `--preprocess` and `--train` |
 
 ### ✅ Completed
 - [x] Project directory layout (`data/`, `models/`, `logs/`, `tests/`), `requirements.txt`, and `.gitignore`.
@@ -240,6 +248,7 @@ Trained & evaluated on **58,832 balanced flows** from the official **CICIDS2017*
 - [x] Scapy packet capture & `.pcap` replay verified via automated `pytest` suite (`tests/test_sentinels.py`).
 - [x] Dark-mode Streamlit SOC web dashboard (`dashboard.py` + `.streamlit/config.toml`) verified via `AppTest`.
 - [x] Port-ablation + stratified 5-fold cross-validation experiment (`experiment_ablation_cv.py`, `python main.py --ablation`).
+- [x] Leave-one-attack-out zero-day test (`experiment_zero_day.py`, `python main.py --zero-day`).
 - [x] Ready-to-submit lab report (`LAB_REPORT.md`).
 
 ### 📝 Local Machine Prerequisite (Only for Live Sniffing Mode)

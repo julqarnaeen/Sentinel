@@ -87,6 +87,7 @@ In raw CICIDS2017 data, heavy-tailed features such as `Flow Bytes/s` and `Flow D
 Trained strictly on the **Benign** training baseline (`contamination = 0.05`, `150` trees):
 - **Benign False-Positive Rate:** `5.0%` (`149 / 3,000` flows)
 - Used alongside Random Forest in hybrid fusion to raise `MEDIUM` **Zero-Day / Unknown Anomaly** alerts whenever an unlabeled anomaly strongly deviates from normal network traffic (`anomaly_score < -0.02`).
+- **Caveat:** Section 4.6 tests this zero-day capability directly and finds that, with this threshold, it catches almost none of the truly unseen attacks on CICIDS2017.
 
 ![2D PCA Cluster & Anomaly Analysis](logs/pca_clusters.png)
 
@@ -134,12 +135,39 @@ Per-class F1 without port & protocol (original data): Benign `0.968`, DDoS `0.99
 
 **Implication for deployment:** with port features, the model is likely to miss BruteForce attacks against services on non-standard ports. The port-free model is the more honest estimate of how well Sentinels recognises attack *behaviour*; distinguishing short failed logins from normal short connections would need extra features (e.g. connection counts per source over time).
 
+### 4.6 Zero-Day Test: Leave-One-Attack-Out
+Sentinels claims the Isolation Forest can flag attacks the Random Forest has never seen. We tested this directly (`python main.py --zero-day`, code in `experiment_zero_day.py`). For each attack class in turn, that class was **removed from training entirely**; the scaler, Random Forest and benign-only Isolation Forest were trained exactly as in the main pipeline, and the real-time fusion rule was applied to the unseen attack flows and the benign test flows. An unseen attack counts as detected if the Random Forest calls it *any* attack class, or if the Random Forest calls it Benign and the Isolation Forest score is below `-0.02` (the zero-day rule). Stratified 5-fold CV, all 15 features:
+
+| Unseen attack | Detected when it *was* in training | Detected as zero-day | of which by RF | of which by IF rule | Benign false alarms | IF ROC-AUC |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| DDoS | 99.8% | **0.0%** | 0.0% | 0.0% | 2.6% | 0.850 |
+| PortScan | 100.0% | **4.8%** ± 1.6 | 1.8% | 3.0% | 2.6% | 0.928 |
+| BruteForce | 100.0% | **4.5%** ± 4.5 | 0.1% | 4.3% | 2.5% | 0.833 |
+
+Without port and protocol the picture is the same or worse (0.0%, 2.3% and 0.6% detected). Full tables: `logs/zero_day_report.md`.
+
+**Findings:**
+1. **The zero-day mechanism does not work at the shipped threshold.** 95–100% of every unseen attack is classified as normal traffic. The Random Forest labels almost all unseen flows `Benign` (it can only choose among the classes it was trained on), and the Isolation Forest rarely overrules it.
+2. **The reason is that these attacks are not *rare*.** Benign traffic in CICIDS2017 is very varied (DNS, HTTPS, NTP, ...), so the 5% most unusual benign flows look stranger to the Isolation Forest than a uniform flood of simple attack flows. Not a single DDoS flow scored below the benign 5% tail.
+3. **The anomaly score still carries signal** (ROC-AUC 0.83–0.93), so detection is a threshold trade-off. Setting the threshold from training benign scores:
+
+| Unseen attack | Threshold flags 5% of benign | 10% of benign | 20% of benign |
+| :--- | ---: | ---: | ---: |
+| DDoS | 0.1% detected | 13.1% | 92.2% |
+| PortScan | 14.4% | 91.6% | 100.0% |
+| BruteForce | 13.3% | 28.8% | 74.9% |
+
+   Catching most unseen attacks costs 10–20% false alarms on benign traffic, which would be far too many for a real network.
+4. **Synthetic data hides the problem.** On the synthetic fallback dataset the same test detects 89% of unseen DDoS and 100% of unseen PortScan, which is why the problem was not visible earlier. Claims about zero-day detection must be checked on real traffic.
+
+**Implication:** Sentinels should present the Isolation Forest as a weak secondary signal, not as reliable zero-day protection. Realistic improvements would be per-service baselines (one anomaly model per destination service, so DNS traffic is not compared to HTTPS traffic), and features that describe a *source's* behaviour over time (connection rate, number of distinct ports contacted), which is where floods and scans actually differ from normal users.
+
 ---
 
 ## 5. Real-Time Engine, Testing & Reproducibility
 
 - **Hybrid Alert Fusion:** Combines Random Forest class probability, K-Means cluster risk tier, and Isolation Forest anomaly score into `NORMAL`, `MEDIUM`, `HIGH`, and `CRITICAL` verdicts logged to `logs/alerts.csv` and `logs/alerts.log`.
-- **Automated Verification (`tests/test_sentinels.py`):** 6 `pytest` tests covering CICIDS2017 header/label normalization, bidirectional `FlowAggregator` windowing, real Scapy packet parsing + `.pcap` replay, trained model inference, CLI execution, and the ablation/cross-validation experiment. The trained-model test is skipped until `--preprocess` and `--train` have been run.
+- **Automated Verification (`tests/test_sentinels.py`):** 7 `pytest` tests covering CICIDS2017 header/label normalization, bidirectional `FlowAggregator` windowing, real Scapy packet parsing + `.pcap` replay, trained model inference, CLI execution, and the ablation/cross-validation and zero-day experiments. The trained-model test is skipped until `--preprocess` and `--train` have been run.
 - **Reproduce End-to-End:**
   ```bash
   pip install -r requirements.txt
@@ -147,6 +175,7 @@ Per-class F1 without port & protocol (original data): Benign `0.968`, DDoS `0.99
   python main.py --train
   python main.py --detect-sim --limit 100
   python main.py --ablation        # Section 4.5 robustness experiment
+  python main.py --zero-day        # Section 4.6 zero-day experiment
   streamlit run dashboard.py
   ```
 
@@ -154,4 +183,4 @@ Per-class F1 without port & protocol (original data): Benign `0.968`, DDoS `0.99
 
 ## 6. Conclusion
 
-Sentinels demonstrates that combining **log-scaled unsupervised clustering/anomaly detection** with a **supervised Random Forest classifier** delivers both near-perfect known-attack classification (`99.87%` accuracy on real CICIDS2017 flows) and explainable behavioral cluster/anomaly visibility in real time, while remaining lightweight enough to train and run on a standard laptop CPU. Cross-validation confirms the result is stable (`99.90% ± 0.03`), and the port ablation (Section 4.5) shows that the classifier still reaches `98.4%` accuracy from traffic behaviour alone, with the remaining errors concentrated in BruteForce flows that are indistinguishable from benign connections without the port.
+Sentinels demonstrates that combining **log-scaled unsupervised clustering/anomaly detection** with a **supervised Random Forest classifier** delivers both near-perfect known-attack classification (`99.87%` accuracy on real CICIDS2017 flows) and explainable behavioral cluster/anomaly visibility in real time, while remaining lightweight enough to train and run on a standard laptop CPU. Cross-validation confirms the result is stable (`99.90% ± 0.03`), and the port ablation (Section 4.5) shows that the classifier still reaches `98.4%` accuracy from traffic behaviour alone, with the remaining errors concentrated in BruteForce flows that are indistinguishable from benign connections without the port. The leave-one-attack-out test (Section 4.6), however, shows that the zero-day component does not yet deliver: at the shipped threshold it detects under 5% of attacks it has never seen, so Sentinels should be presented as a strong *known-attack* classifier, with zero-day detection as the main direction for future work.

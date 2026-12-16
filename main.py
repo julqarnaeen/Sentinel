@@ -24,6 +24,7 @@ from rich.panel import Panel
 import config
 from data_preprocessing import run_preprocessing
 from experiment_ablation_cv import run_ablation_cv
+from experiment_zero_day import run_zero_day_experiment
 from realtime_detector import run_live, run_simulation
 from train_classifier import run_classifier_training
 from train_clustering import run_clustering_training
@@ -83,10 +84,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run the port-ablation experiment with stratified k-fold cross-validation.",
     )
     stage_group.add_argument(
+        "--zero-day",
+        action="store_true",
+        help="Run the leave-one-attack-out zero-day detection test (Isolation Forest + Random Forest).",
+    )
+    stage_group.add_argument(
         "--folds",
         type=int,
         default=5,
-        help="Number of cross-validation folds for --ablation (default: 5).",
+        help="Number of cross-validation folds for --ablation and --zero-day (default: 5).",
     )
 
     # Preprocessing options
@@ -170,6 +176,7 @@ def main(argv: list[str] | None = None) -> int:
             args.detect_live,
             args.all,
             args.ablation,
+            args.zero_day,
         ]
     )
 
@@ -183,7 +190,8 @@ def main(argv: list[str] | None = None) -> int:
                 "  [green]python main.py --detect-sim[/green]    Run safe simulated real-time detection demo\n"
                 "  [green]python main.py --detect-live[/green]   Run live packet sniffing (Admin/Root + Npcap)\n"
                 "  [green]python main.py --all[/green]           Run full pipeline end-to-end\n"
-                "  [green]python main.py --ablation[/green]      Port ablation + k-fold cross-validation experiment",
+                "  [green]python main.py --ablation[/green]      Port ablation + k-fold cross-validation experiment\n"
+                "  [green]python main.py --zero-day[/green]      Leave-one-attack-out zero-day detection test",
                 border_style="blue",
             )
         )
@@ -211,6 +219,9 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.ablation:
             run_ablation_cv(raw_dir=args.raw_dir, force_synthetic=args.synthetic, n_folds=args.folds)
+
+        if args.zero_day:
+            run_zero_day_experiment(raw_dir=args.raw_dir, force_synthetic=args.synthetic, n_folds=args.folds)
 
         if args.detect_live:
             run_live(

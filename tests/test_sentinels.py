@@ -236,3 +236,31 @@ def test_ablation_cv_runs_on_synthetic_data(tmp_path):
                 assert "destination_port" not in fs["feature_importance"]
             if name == "no_port_no_protocol":
                 assert "protocol" not in fs["feature_importance"]
+
+
+# ---------------------------------------------------------------------------
+# 7. Leave-One-Attack-Out Zero-Day Experiment
+# ---------------------------------------------------------------------------
+def test_zero_day_experiment_runs_on_synthetic_data(tmp_path):
+    """Each attack is held out in turn; detection shares are consistent and reports are written."""
+    from experiment_zero_day import ATTACK_CLASSES, run_zero_day_experiment
+
+    results = run_zero_day_experiment(
+        force_synthetic=True,
+        n_folds=2,
+        n_estimators=10,
+        feature_sets=["all_features"],
+        output_json=tmp_path / "zero_day.json",
+        output_md=tmp_path / "zero_day.md",
+    )
+
+    assert (tmp_path / "zero_day.json").exists() and (tmp_path / "zero_day.md").exists()
+    fs_result = results["feature_sets"]["all_features"]
+    assert set(fs_result) == set(ATTACK_CLASSES)
+    for attack, r in fs_result.items():
+        # Every unseen-attack flow is caught by RF, caught by the IF rule, or missed
+        total = r["rf_detect"]["mean"] + r["iso_detect"]["mean"] + r["missed"]["mean"]
+        assert total == pytest.approx(1.0, abs=1e-9)
+        # A model trained without the attack can never predict that class
+        assert attack not in r["rf_predicted_as"]
+        assert 0.0 <= r["benign_false_alarm"]["mean"] <= 1.0
