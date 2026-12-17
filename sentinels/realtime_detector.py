@@ -47,9 +47,9 @@ from rich.live import Live
 from rich.panel import Panel
 from rich.table import Table
 
-import config
-from data_preprocessing import _normalize_dataframe, read_raw_dataset_file
-from feature_extractor import LivePacketSniffer, extract_flows_from_pcap
+from sentinels import config
+from sentinels.data_preprocessing import _normalize_dataframe, read_raw_dataset_file
+from sentinels.feature_extractor import LivePacketSniffer, extract_flows_from_pcap
 
 console = Console()
 

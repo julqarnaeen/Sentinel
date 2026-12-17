@@ -46,7 +46,7 @@ from sklearn.metrics import (
     recall_score,
 )
 
-import config
+from sentinels import config
 
 console = Console()
 

@@ -37,16 +37,16 @@ SENTINEL_ROOT = Path(__file__).resolve().parent.parent
 if str(SENTINEL_ROOT) not in sys.path:
     sys.path.insert(0, str(SENTINEL_ROOT))
 
-import config
-from data_preprocessing import _normalize_dataframe
-from feature_extractor import (
+from sentinels import config
+from sentinels.data_preprocessing import _normalize_dataframe
+from sentinels.feature_extractor import (
     FlowAggregator,
     PacketRecord,
     extract_flows_from_pcap,
     scapy_packet_to_record,
 )
 from main import main as cli_main
-from realtime_detector import SentinelDetector
+from sentinels.realtime_detector import SentinelDetector
 
 
 # ---------------------------------------------------------------------------
@@ -230,7 +230,7 @@ def test_cli_no_args_exits_cleanly():
 # ---------------------------------------------------------------------------
 def test_ablation_cv_runs_on_synthetic_data(tmp_path):
     """The experiment runs for every feature list and writes its result files."""
-    from experiment_ablation_cv import FEATURE_SETS, run_ablation_cv
+    from experiments.ablation_cv import FEATURE_SETS, run_ablation_cv
 
     out_json = tmp_path / "ablation.json"
     out_md = tmp_path / "ablation.md"
@@ -261,7 +261,7 @@ def test_ablation_cv_runs_on_synthetic_data(tmp_path):
 # ---------------------------------------------------------------------------
 def test_zero_day_experiment_runs_on_synthetic_data(tmp_path):
     """Each attack type is hidden in turn; the numbers add up and the result files are written."""
-    from experiment_zero_day import ATTACK_CLASSES, run_zero_day_experiment
+    from experiments.zero_day import ATTACK_CLASSES, run_zero_day_experiment
 
     results = run_zero_day_experiment(
         force_synthetic=True,
@@ -289,7 +289,7 @@ def test_zero_day_experiment_runs_on_synthetic_data(tmp_path):
 # ---------------------------------------------------------------------------
 def test_preprocessing_removes_models_built_on_old_scaler(tmp_path, monkeypatch):
     """After step 1 makes a new scaler, the old models no longer fit it, so they are deleted."""
-    from data_preprocessing import invalidate_trained_models
+    from sentinels.data_preprocessing import invalidate_trained_models
 
     # Point every model path at a temporary folder so real models are never touched
     names = ("KMEANS_MODEL_PATH", "ISOLATION_FOREST_PATH", "RF_CLASSIFIER_PATH", "CLUSTER_PROFILES_PATH")
@@ -305,7 +305,7 @@ def test_preprocessing_removes_models_built_on_old_scaler(tmp_path, monkeypatch)
 
 def test_cp1252_web_attack_label_is_read(tmp_path):
     """The web-attack file has an odd dash character (byte 0x96); it must still load and count as BruteForce."""
-    from data_preprocessing import read_raw_dataset_file
+    from sentinels.data_preprocessing import read_raw_dataset_file
 
     header = (
         " Destination Port, Flow Duration, Total Fwd Packets, Total Backward Packets,"
@@ -322,7 +322,7 @@ def test_cp1252_web_attack_label_is_read(tmp_path):
 
 def test_synthetic_file_does_not_count_as_real_data(tmp_path):
     """Reports from made-up test data must not claim to be real CICIDS2017 results."""
-    from data_preprocessing import has_external_datasets
+    from sentinels.data_preprocessing import has_external_datasets
 
     (tmp_path / config.SYNTHETIC_DATASET_PATH.name).write_text("x")
     assert has_external_datasets(tmp_path) is False
@@ -332,8 +332,8 @@ def test_synthetic_file_does_not_count_as_real_data(tmp_path):
 
 def test_zero_day_skips_attack_classes_missing_from_data(tmp_path):
     """If the data has no BruteForce flows, the "hide one attack" test uses the other attacks instead of crashing."""
-    from data_preprocessing import generate_synthetic_dataset
-    from experiment_zero_day import run_zero_day_experiment
+    from sentinels.data_preprocessing import generate_synthetic_dataset
+    from experiments.zero_day import run_zero_day_experiment
 
     raw_dir = tmp_path / "raw"
     raw_dir.mkdir()
@@ -353,7 +353,7 @@ def test_zero_day_skips_attack_classes_missing_from_data(tmp_path):
 
 def test_flow_handler_error_does_not_stop_capture():
     """If checking one flow fails, the live listener reports it and keeps going with the next flows."""
-    from feature_extractor import LivePacketSniffer
+    from sentinels.feature_extractor import LivePacketSniffer
 
     delivered = []
 
@@ -370,7 +370,7 @@ def test_flow_handler_error_does_not_stop_capture():
 
 def test_replay_csv_accepts_raw_cicids_headers_and_drops_bad_rows(tmp_path):
     """An original CICIDS2017 file given with --csv must have its columns matched (not read as all zeros)."""
-    from realtime_detector import load_replay_csv
+    from sentinels.realtime_detector import load_replay_csv
 
     raw = pd.DataFrame(
         {
@@ -425,7 +425,7 @@ def test_replay_csv_accepts_raw_cicids_headers_and_drops_bad_rows(tmp_path):
 )
 def test_upload_names_stay_inside_raw_dir(name, ok):
     """Uploaded files always land in data/raw/, whatever file name the browser sends."""
-    from data_preprocessing import safe_raw_upload_path
+    from sentinels.data_preprocessing import safe_raw_upload_path
 
     if ok:
         dest = safe_raw_upload_path(name)

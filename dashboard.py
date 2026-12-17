@@ -40,11 +40,11 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-import config
-from data_preprocessing import run_preprocessing, safe_raw_upload_path
-from realtime_detector import DetectionResult, SentinelDetector
-from train_classifier import run_classifier_training
-from train_clustering import run_clustering_training
+from sentinels import config
+from sentinels.data_preprocessing import run_preprocessing, safe_raw_upload_path
+from sentinels.realtime_detector import DetectionResult, SentinelDetector
+from sentinels.train_classifier import run_classifier_training
+from sentinels.train_clustering import run_clustering_training
 
 # ---------------------------------------------------------------------------
 # Page setup and the dark colour theme

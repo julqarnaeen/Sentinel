@@ -1,5 +1,5 @@
 """
-experiment_ablation_cv.py — Extra test: remove the port, and test many times
+experiments/ablation_cv.py — Extra test: remove the port, and test many times
 =============================================================================
 What this file does:
     Our main Random Forest score (99.87% correct) comes from ONE random 80/20
@@ -29,11 +29,11 @@ What this file does:
 
 What it produces:
     - logs/ablation_cv_results.json  (every number, for each part and the averages)
-    - logs/ablation_cv_report.md     (tables ready to paste into LAB_REPORT.md)
+    - logs/ablation_cv_report.md     (tables ready to paste into docs/LAB_REPORT.md)
 
 Usage:
     python main.py --ablation                # 5 folds, default RF settings
-    python experiment_ablation_cv.py --folds 5
+    python -m experiments.ablation_cv --folds 5
 """
 
 from __future__ import annotations
@@ -54,8 +54,8 @@ from sklearn.model_selection import StratifiedKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
 
-import config
-from data_preprocessing import (
+from sentinels import config
+from sentinels.data_preprocessing import (
     _balance_classes,
     _discover_raw_datasets,
     _normalize_dataframe,
@@ -337,7 +337,7 @@ def run_ablation_cv(
 
 
 def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    """The options you can type when running this file on its own (python experiment_ablation_cv.py)."""
+    """The options you can type when running this file on its own (python -m experiments.ablation_cv)."""
     parser = argparse.ArgumentParser(description="Port ablation + stratified k-fold CV experiment")
     parser.add_argument("--folds", type=int, default=5, help="Number of CV folds (default 5)")
     parser.add_argument("--trees", type=int, default=config.RF_N_ESTIMATORS, help="Random Forest trees")
