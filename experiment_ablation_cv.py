@@ -1,36 +1,35 @@
 """
-experiment_ablation_cv.py — Feature Ablation & Stratified Cross-Validation
-==========================================================================
-Purpose:
-    The headline Random Forest result (99.87% accuracy, single 80/20 split) is
-    a single number from one random split. This experiment asks two questions a
-    reviewer will ask about it:
+experiment_ablation_cv.py — Extra test: remove the port, and test many times
+=============================================================================
+What this file does:
+    Our main Random Forest score (99.87% correct) comes from ONE random 80/20
+    split of the data. This experiment checks two things a teacher might ask:
 
-    1. Does the model rely on the destination port as a shortcut?
-       In CICIDS2017 the port almost identifies the class on its own
-       (DDoS -> port 80, BruteForce -> ports 21/22). We retrain with the port
-       removed and compare. `protocol` is removed together with the port in the
-       strict variant, because CICIDS2017 has no protocol column and
-       `_normalize_dataframe` infers it *from the port*, so it leaks port
-       information too.
+    1. Is the model "cheating" by looking at the port number?
+       In this dataset the port almost gives away the answer by itself
+       (DDoS -> port 80, BruteForce -> ports 21/22). So we train again without
+       the port and compare. In the strict version we also remove `protocol`,
+       because the dataset has no protocol column and we guess it FROM the port,
+       so it carries the same hint.
 
-    2. How stable is the score?
-       Instead of one split we use stratified k-fold cross-validation and
-       report mean ± standard deviation for every metric.
+    2. Is the score steady, or was the one split just lucky?
+       Instead of one split we use k-fold cross-validation: cut the data into
+       k equal parts (each with the same mix of classes), test on each part once
+       while training on the rest, and report the average ± how much it varied.
 
-    Every configuration is run on two versions of the data:
-      - "original": exactly the cleaned + balanced data used by the main
-        pipeline (comparable to the lab report numbers);
-      - "deduplicated": identical flow rows removed before balancing. CICIDS2017
-        contains many byte-for-byte duplicate flows, which land on both sides of
-        a random split and inflate test scores.
+    Every setup is run on two versions of the data:
+      - "original": the same cleaned and balanced data the main program uses
+        (so the numbers can be compared with the lab report);
+      - "deduplicated": exact copies of the same flow removed first. The dataset
+        has many identical rows; a copy can land in both the training and the
+        test part, which makes the test look easier than it really is.
 
-    The scaler (log1p + StandardScaler) is fitted inside each fold on that
-    fold's training part only, so no test information leaks into training.
+    The scaling step is learned again for each part, from that part's training
+    rows only, so nothing about the test rows sneaks into training.
 
-Outputs:
-    - logs/ablation_cv_results.json  (all fold-level and summary numbers)
-    - logs/ablation_cv_report.md     (Markdown tables ready for LAB_REPORT.md)
+What it produces:
+    - logs/ablation_cv_results.json  (every number, for each part and the averages)
+    - logs/ablation_cv_report.md     (tables ready to paste into LAB_REPORT.md)
 
 Usage:
     python main.py --ablation                # 5 folds, default RF settings
@@ -70,10 +69,10 @@ console = Console()
 ABLATION_JSON_PATH: Path = config.LOGS_DIR / "ablation_cv_results.json"
 ABLATION_REPORT_PATH: Path = config.LOGS_DIR / "ablation_cv_report.md"
 
-# The two features that carry port information (protocol is derived from the port)
+# The two features that give away the port (protocol is guessed from the port)
 PORT_FEATURES: List[str] = ["destination_port", "protocol"]
 
-# Feature sets compared in the ablation (name -> (description, columns))
+# The feature lists we compare (name -> (description, columns))
 FEATURE_SETS: Dict[str, Dict[str, object]] = {
     "all_features": {
         "description": "All 15 features (as in the main pipeline)",
@@ -95,10 +94,10 @@ FEATURE_SETS: Dict[str, Dict[str, object]] = {
 
 
 # ---------------------------------------------------------------------------
-# Data loading
+# Loading the data
 # ---------------------------------------------------------------------------
 def load_clean_dataset(raw_dir: Optional[Path] = None, force_synthetic: bool = False) -> pd.DataFrame:
-    """Load and clean raw data exactly like `run_preprocessing` does (before balancing)."""
+    """Load and clean the raw data the same way step 1 does (before evening out the classes)."""
     source_dir = raw_dir if raw_dir is not None else config.RAW_DATA_DIR
     dataset_files = [] if force_synthetic else _discover_raw_datasets(source_dir)
     if not dataset_files:
@@ -114,8 +113,8 @@ def load_clean_dataset(raw_dir: Optional[Path] = None, force_synthetic: bool = F
 
 
 def build_dataset_variants(clean_df: pd.DataFrame, seed: int) -> Dict[str, pd.DataFrame]:
-    """Return the 'original' and 'deduplicated' balanced datasets."""
-    # Two rows count as duplicates only if all 15 features AND the label are identical
+    """Return both versions of the data: 'original' and 'deduplicated' (copies removed)."""
+    # Two rows count as copies only if all 15 features AND the answer are the same
     subset = config.FEATURE_COLUMNS + [config.LABEL_COLUMN]
     deduped = clean_df.drop_duplicates(subset=subset).reset_index(drop=True)
     return {
@@ -125,13 +124,13 @@ def build_dataset_variants(clean_df: pd.DataFrame, seed: int) -> Dict[str, pd.Da
 
 
 # ---------------------------------------------------------------------------
-# Model & cross-validation
+# The model and the k-part testing
 # ---------------------------------------------------------------------------
 def build_model(n_estimators: int, seed: int) -> Pipeline:
-    """Same preprocessing and Random Forest settings as the main pipeline.
+    """The same scaling and Random Forest settings as the main program.
 
-    Wrapping scaler + model in one Pipeline means `fit` learns the scaling from the
-    fold's training rows only, which is what keeps cross-validation leak-free.
+    The scaler and the model are joined into one unit, so when it trains it learns
+    the scaling from the training rows only. That keeps the test rows truly unseen.
     """
     return Pipeline(
         steps=[
@@ -160,11 +159,11 @@ def cross_validate_feature_set(
     n_estimators: int,
     seed: int,
 ) -> Dict[str, object]:
-    """Run stratified k-fold CV for one feature set and return fold + summary metrics.
+    """Train and test `n_folds` times for one feature list; return each score and the averages.
 
-    The data is split into `n_folds` parts with the same class mix; each part is
-    the test set once while the model trains on the rest. Feature importances are
-    averaged over the folds.
+    The data is cut into `n_folds` parts, each with the same mix of classes. Each
+    part is used once for testing while the model trains on the others. How useful
+    each feature was is averaged over all the runs.
     """
     X = df[columns]
     y = df[config.LABEL_COLUMN].values
@@ -191,7 +190,7 @@ def cross_validate_feature_set(
         importances += model.named_steps["rf"].feature_importances_
 
     def _summary(values: List[float]) -> Dict[str, float]:
-        """Mean and sample standard deviation (ddof=1) of the per-fold values."""
+        """The average of the scores, and how much they spread around it (standard deviation)."""
         arr = np.asarray(values, dtype=float)
         return {"mean": float(arr.mean()), "std": float(arr.std(ddof=1)) if len(arr) > 1 else 0.0}
 
@@ -212,17 +211,17 @@ def cross_validate_feature_set(
 
 
 # ---------------------------------------------------------------------------
-# Reporting
+# Writing the results
 # ---------------------------------------------------------------------------
 def _fmt(stat: Dict[str, float], pct: bool = False) -> str:
-    """Format a {mean, std} pair as "mean ± std" (as a percentage when pct=True)."""
+    """Write an average and its spread as "average ± spread" (as a percentage when pct=True)."""
     if pct:
         return f"{stat['mean'] * 100:.2f}% ± {stat['std'] * 100:.2f}"
     return f"{stat['mean']:.4f} ± {stat['std']:.4f}"
 
 
 def render_markdown(results: Dict[str, object]) -> str:
-    """Build Markdown tables summarising the experiment."""
+    """Build the result tables (in Markdown) for the report."""
     meta = results["meta"]
     lines = [
         "# Feature Ablation & Cross-Validation Results",
@@ -258,7 +257,7 @@ def render_markdown(results: Dict[str, object]) -> str:
 
 
 def _print_table(variant: str, info: Dict[str, object]) -> None:
-    """Print accuracy and macro F1 per feature set for one dataset variant."""
+    """Print the scores for each feature list, for one version of the data."""
     table = Table(title=f"Ablation + {info['n_folds']}-fold CV — {variant} data", show_header=True)
     table.add_column("Feature set", style="bold cyan")
     table.add_column("Accuracy", justify="right")
@@ -269,7 +268,7 @@ def _print_table(variant: str, info: Dict[str, object]) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Main entry point
+# Where the experiment starts
 # ---------------------------------------------------------------------------
 def run_ablation_cv(
     raw_dir: Optional[Path] = None,
@@ -280,14 +279,14 @@ def run_ablation_cv(
     output_json: Path = ABLATION_JSON_PATH,
     output_md: Path = ABLATION_REPORT_PATH,
 ) -> Dict[str, object]:
-    """Run the port ablation under stratified k-fold CV on both dataset variants."""
+    """Run the whole experiment: every feature list, on both versions of the data."""
     config.ensure_directories()
     console.rule("[bold blue]Sentinels — Experiment: Port Ablation & Cross-Validation[/bold blue]")
 
     started = time.time()
     clean_df = load_clean_dataset(raw_dir, force_synthetic)
-    # Recorded in the report so results from synthetic data are never mistaken for real ones
-    # (the generated synthetic CSV in data/raw/ does not count as real data)
+    # Note in the report whether real data was used, so made-up test data is never
+    # mistaken for real results (the made-up CSV in data/raw/ does not count as real)
     using_real = has_external_datasets(raw_dir) and not force_synthetic
     variants = build_dataset_variants(clean_df, seed)
 
@@ -338,7 +337,7 @@ def run_ablation_cv(
 
 
 def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    """Command-line options when this file is run directly (python experiment_ablation_cv.py)."""
+    """The options you can type when running this file on its own (python experiment_ablation_cv.py)."""
     parser = argparse.ArgumentParser(description="Port ablation + stratified k-fold CV experiment")
     parser.add_argument("--folds", type=int, default=5, help="Number of CV folds (default 5)")
     parser.add_argument("--trees", type=int, default=config.RF_N_ESTIMATORS, help="Random Forest trees")

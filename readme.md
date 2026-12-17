@@ -144,6 +144,19 @@ Sentinel/
 └── dashboard.py            # Dark-mode Streamlit SOC web dashboard
 ```
 
+### What is in each folder (and why some look empty on GitHub)
+
+| Folder | What it holds | On GitHub? |
+| :--- | :--- | :--- |
+| `data/raw/` | The CICIDS2017 dataset files you download (about 82 MB). | **No** — too big for git. Only an empty placeholder (`.gitkeep`) is kept. Download the files as shown in Section 2C. |
+| `data/processed/` | The cleaned train/test files made by `--preprocess` (about 19 MB). | **No** — they are rebuilt from `data/raw/` in a minute. |
+| `models/` | The trained scaler and models (`.joblib`) and `cluster_profiles.json` (about 8 MB). | **No** — they are rebuilt by `--train`, so the folder is empty on GitHub. Run Step 2 below to fill it. |
+| `logs/` | The results: charts (`.png`), scores (`.json`) and experiment reports (`.md`). | **Yes** — so the numbers in the report can be checked without retraining. The alert logs (`alerts.csv`, `alerts.log`) are not kept, because they change on every run. |
+| `tests/` | The automatic checks (`pytest`). | Yes |
+| `report/` | The LaTeX project report, its figures and the finished PDF. | Yes |
+
+An empty `models/` folder is normal: the models are not stored in git, you create them on your own computer with `python main.py --preprocess` and `python main.py --train`.
+
 ---
 
 ## 5. How to Run This Project

@@ -1,35 +1,34 @@
 """
-experiment_zero_day.py — Leave-One-Attack-Out Zero-Day Detection Test
-=====================================================================
-Purpose:
-    Sentinels claims it can flag *zero-day* (never-seen) attacks through the
-    Isolation Forest, even when the Random Forest has never been trained on
-    them. This experiment tests that claim directly.
+experiment_zero_day.py — Extra test: can we catch an attack we never trained on?
+=================================================================================
+What this file does:
+    A "zero-day" attack is a brand-new attack nobody has seen before. Sentinels
+    says the Isolation Forest can still flag such attacks, even though the Random
+    Forest was never taught them. This experiment checks that claim.
 
-    For each attack class A in {DDoS, PortScan, BruteForce}:
-      1. Remove A from the training data completely, so A is a true zero-day.
-      2. Train the scaler, Random Forest (on the remaining classes) and
-         Isolation Forest (on benign traffic only), exactly like the main
-         pipeline.
-      3. Show the system the unseen A flows and the benign test flows, and
-         apply the same hybrid fusion rule as `realtime_detector.py`:
-            alert  if  RF predicts any attack class
-                   or  RF predicts Benign and IF anomaly score < threshold
-      4. Record who caught each A flow: the Random Forest (mislabelled as a
-         different, known attack), the Isolation Forest zero-day rule, or
-         nobody (missed, i.e. shown as Benign).
+    For each attack type A (DDoS, PortScan, BruteForce):
+      1. Take A completely out of the training data, so A is truly new.
+      2. Train the scaler, the Random Forest (on the other classes) and the
+         Isolation Forest (on normal traffic only), the same way as the main program.
+      3. Show the system the hidden A flows plus some normal flows, and use the
+         same alert rule as `realtime_detector.py`:
+            alert  if  the Random Forest says it is any attack
+                   or  the Random Forest says normal, but the Isolation Forest
+                       score is below the limit (it looks very unusual)
+      4. For each A flow, write down who caught it: the Random Forest (calling it
+         a different attack it does know), the Isolation Forest rule, or nobody
+         (missed: it looked normal).
 
-    As a reference, the same flows are also scored by a model that *was*
-    trained on A ("seen" condition), showing how much detection is lost when
-    the attack is new.
+    For comparison, the same flows are also checked by a model that WAS trained
+    on A ("seen"), to show how much we lose when the attack is new.
 
-    The test is repeated over stratified k folds (mean ± std) and for two
-    feature sets: all 15 features, and without destination_port/protocol
-    (see experiment_ablation_cv.py for why the port matters).
+    The test is repeated k times on different parts of the data (average ±
+    spread), and for two feature lists: all 15 features, and without the port and
+    protocol (see experiment_ablation_cv.py for why the port matters).
 
-Outputs:
+What it produces:
     - logs/zero_day_results.json
-    - logs/zero_day_report.md   (Markdown tables ready for LAB_REPORT.md)
+    - logs/zero_day_report.md   (tables ready to paste into LAB_REPORT.md)
 
 Usage:
     python main.py --zero-day
@@ -65,16 +64,16 @@ ZERO_DAY_REPORT_PATH: Path = config.LOGS_DIR / "zero_day_report.md"
 
 ATTACK_CLASSES: List[str] = [c for c in config.TARGET_CLASSES if c != "Benign"]
 ZERO_DAY_FEATURE_SETS: List[str] = ["all_features", "no_port_no_protocol"]
-# Alternative Isolation Forest thresholds, set so that this share of *training* benign
-# flows would be flagged (the shipped threshold corresponds to roughly 5%).
+# Other "how unusual is too unusual" limits we also try. Each one is set so that this
+# share of the normal TRAINING flows would be flagged (the normal setting is about 5%).
 TARGET_BENIGN_FPRS: List[float] = [0.05, 0.10, 0.20]
 
 
 # ---------------------------------------------------------------------------
-# Model building (mirrors data_preprocessing / train_clustering / train_classifier)
+# Building the models (same settings as data_preprocessing / train_clustering / train_classifier)
 # ---------------------------------------------------------------------------
 def _build_scaler() -> Pipeline:
-    """log1p + StandardScaler, as fitted in data_preprocessing.py."""
+    """The same scaler as in data_preprocessing.py (shrink big numbers, then put all features on one scale)."""
     return Pipeline(
         steps=[
             ("log1p", FunctionTransformer(np.log1p, feature_names_out="one-to-one")),
@@ -107,7 +106,7 @@ def _build_iso(seed: int) -> IsolationForest:
 
 
 class _HybridSystem:
-    """Scaler + Random Forest + Isolation Forest, fused like SentinelDetector.analyze_flow."""
+    """Scaler + Random Forest + Isolation Forest, combined the same way as the real detector."""
 
     def __init__(self, n_estimators: int, seed: int) -> None:
         """Create untrained copies of the three models."""
@@ -116,10 +115,10 @@ class _HybridSystem:
         self.iso = _build_iso(seed)
 
     def fit(self, X: pd.DataFrame, y: np.ndarray) -> "_HybridSystem":
-        """Fit the scaler and RF on all given flows, and the Isolation Forest on the benign ones.
+        """Train the scaler and Random Forest on all given flows, and the Isolation Forest on the normal ones.
 
-        Also stores the Isolation Forest's scores on its own training flows, which are
-        used later to pick thresholds without looking at any test labels.
+        It also keeps the Isolation Forest's scores for its own training flows. Those are
+        used later to choose the limits, without peeking at the test answers.
         """
         X_scaled = self.scaler.fit_transform(X)
         self.rf.fit(X_scaled, y)
@@ -130,12 +129,12 @@ class _HybridSystem:
         return self
 
     def score(self, X: pd.DataFrame) -> Dict[str, np.ndarray]:
-        """Score flows and return, per flow, which part of the system raised an alert."""
+        """Check the flows and say, for each one, which model raised the alert (if any)."""
         X_scaled = self.scaler.transform(X)
         rf_pred = self.rf.predict(X_scaled)
-        iso_score = self.iso.decision_function(X_scaled)  # < 0 = anomaly
+        iso_score = self.iso.decision_function(X_scaled)  # below 0 = unusual
         rf_alert = rf_pred != "Benign"
-        # Same rule as realtime_detector: zero-day alert only when RF says Benign
+        # Same rule as realtime_detector: a new-attack alert only when the Random Forest says normal
         iso_alert = (~rf_alert) & (iso_score < 0) & (iso_score < config.ZERO_DAY_ANOMALY_SCORE_THRESHOLD)
         return {
             "rf_pred": rf_pred,
@@ -147,10 +146,10 @@ class _HybridSystem:
 
 
 # ---------------------------------------------------------------------------
-# Experiment
+# The experiment
 # ---------------------------------------------------------------------------
 def _summary(values: List[float]) -> Dict[str, float]:
-    """Mean and sample standard deviation (ddof=1) of the per-fold values."""
+    """The average of the scores, and how much they spread around it (standard deviation)."""
     arr = np.asarray(values, dtype=float)
     return {"mean": float(arr.mean()), "std": float(arr.std(ddof=1)) if len(arr) > 1 else 0.0}
 
@@ -165,19 +164,19 @@ def run_zero_day_experiment(
     output_json: Path = ZERO_DAY_JSON_PATH,
     output_md: Path = ZERO_DAY_REPORT_PATH,
 ) -> Dict[str, object]:
-    """Run the leave-one-attack-out zero-day test and save JSON + Markdown reports."""
+    """Hide each attack type in turn, test whether it is still caught, and save the results."""
     config.ensure_directories()
     console.rule("[bold blue]Sentinels — Experiment: Leave-One-Attack-Out Zero-Day Test[/bold blue]")
     started = time.time()
 
     clean_df = load_clean_dataset(raw_dir, force_synthetic)
     df = _balance_classes(clean_df, config.MAX_SAMPLES_PER_CLASS, seed)
-    # The generated synthetic CSV in data/raw/ does not count as real data
+    # The made-up test CSV in data/raw/ does not count as real data
     using_real = has_external_datasets(raw_dir) and not force_synthetic
     labels = df[config.LABEL_COLUMN].values
     feature_sets = feature_sets or ZERO_DAY_FEATURE_SETS
-    # Only attack classes present in the loaded data can be held out (e.g. the two
-    # Friday CICIDS2017 files contain no BruteForce flows); a benign baseline is required.
+    # We can only hide attack types that are in the loaded data (for example, the two
+    # Friday files have no BruteForce flows). We also need normal flows to compare with.
     attacks = [a for a in ATTACK_CLASSES if a in set(labels)]
     if "Benign" not in set(labels) or not attacks:
         raise ValueError("The zero-day test needs Benign flows and at least one attack class in the data.")
@@ -207,7 +206,7 @@ def run_zero_day_experiment(
         X = df[columns]
         console.print(f"\n[bold]Feature set: {fs_name}[/bold] ({len(columns)} features)")
 
-        # Fold-level accumulators
+        # Lists that collect the scores of each run
         per_attack: Dict[str, Dict[str, List[float]]] = {
             a: {k: [] for k in ("seen_detect", "rf_detect", "iso_detect", "hybrid_detect", "missed",
                                 "benign_false_alarm", "iso_auc")}
@@ -220,16 +219,16 @@ def run_zero_day_experiment(
         for fold_idx, (train_idx, test_idx) in enumerate(splits, start=1):
             y_train, y_test = labels[train_idx], labels[test_idx]
 
-            # Reference: system trained on every class ("seen" condition)
+            # For comparison: a system trained on every class ("seen")
             seen_system = _HybridSystem(n_estimators, seed).fit(X.iloc[train_idx], y_train)
             seen_scores = seen_system.score(X.iloc[test_idx])
 
             for attack in attacks:
-                # Remove the held-out attack from training so it is a true zero-day
+                # Take the hidden attack out of training, so it is truly new
                 keep = y_train != attack
                 system = _HybridSystem(n_estimators, seed).fit(X.iloc[train_idx][keep], y_train[keep])
 
-                # Test on benign flows (for false alarms) and the unseen attack only
+                # Test only on normal flows (to count false alarms) and the hidden attack
                 eval_mask = np.isin(y_test, ["Benign", attack])
                 scores = system.score(X.iloc[test_idx][eval_mask])
                 y_eval = y_test[eval_mask]
@@ -243,12 +242,12 @@ def run_zero_day_experiment(
                 acc["hybrid_detect"].append(float(scores["alert"][is_attack].mean()))
                 acc["missed"].append(float((~scores["alert"][is_attack]).mean()))
                 acc["benign_false_alarm"].append(float(scores["alert"][is_benign].mean()))
-                # ROC-AUC of the anomaly score: chance that a random attack flow scores
-                # as more anomalous than a random benign flow (0.5 = no better than chance)
+                # ROC-AUC: the chance that a random attack flow looks more unusual than a
+                # random normal flow (0.5 = no better than a coin flip, 1.0 = perfect)
                 acc["iso_auc"].append(
                     float(roc_auc_score(is_attack.astype(int), -scores["iso_score"]))
                 )
-                # Isolation Forest alone, with thresholds chosen from training benign scores
+                # The Isolation Forest on its own, with limits chosen from normal training flows
                 for fpr in TARGET_BENIGN_FPRS:
                     thr = float(np.quantile(system.train_benign_scores, fpr))
                     flagged = scores["iso_score"] < thr
@@ -279,15 +278,15 @@ def run_zero_day_experiment(
 
 
 # ---------------------------------------------------------------------------
-# Reporting
+# Writing the results
 # ---------------------------------------------------------------------------
 def _pct(stat: Dict[str, float]) -> str:
-    """Format a {mean, std} fraction pair as "mean% ± std"."""
+    """Write an average and its spread as "average% ± spread"."""
     return f"{stat['mean'] * 100:.1f}% ± {stat['std'] * 100:.1f}"
 
 
 def _print_table(fs_name: str, fs_result: Dict[str, Dict[str, object]]) -> None:
-    """Print the per-attack detection table for one feature set."""
+    """Print, for each attack type, how much was caught (for one feature list)."""
     table = Table(title=f"Zero-day detection — {fs_name}", show_header=True)
     for col in ("Unseen attack", "Detected when seen", "Detected as zero-day",
                 "  by RF (wrong class)", "  by IF rule", "Missed", "Benign false alarms", "IF ROC-AUC"):
@@ -302,7 +301,7 @@ def _print_table(fs_name: str, fs_result: Dict[str, Dict[str, object]]) -> None:
 
 
 def render_markdown(results: Dict[str, object]) -> str:
-    """Build the Markdown report (logs/zero_day_report.md) from the results dictionary."""
+    """Write the result tables to logs/zero_day_report.md."""
     meta = results["meta"]
     lines = [
         "# Leave-One-Attack-Out Zero-Day Test",
@@ -356,7 +355,7 @@ def render_markdown(results: Dict[str, object]) -> str:
 
 
 def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    """Command-line options when this file is run directly (python experiment_zero_day.py)."""
+    """The options you can type when running this file on its own (python experiment_zero_day.py)."""
     parser = argparse.ArgumentParser(description="Leave-one-attack-out zero-day detection test")
     parser.add_argument("--folds", type=int, default=5, help="Number of CV folds (default 5)")
     parser.add_argument("--trees", type=int, default=config.RF_N_ESTIMATORS, help="Random Forest trees")
