@@ -378,7 +378,7 @@ try:
         sim_limit = args.limit if args.limit is not None else (30 if args.all else None)
         run_simulation(csv_path=args.csv, pcap_path=args.pcap, delay=args.delay,
                        limit=sim_limit, no_live_ui=args.no_live_ui)
-    # Experiments retrain their own models from data/raw/ and never touch models/
+    # The experiments train their own models and never change the saved ones in models/
     if args.ablation:
         run_ablation_cv(raw_dir=args.raw_dir, force_synthetic=args.synthetic, n_folds=args.folds)
     if args.zero_day:
@@ -397,17 +397,17 @@ Every module imports this file, so the feature schema and hyperparameters cannot
 \begin{lstlisting}[language=Python, caption={Hyperparameters and detection thresholds in \texttt{config.py}.}]
 RANDOM_STATE: int = 42
 TEST_SIZE: float = 0.20
-MAX_SAMPLES_PER_CLASS: int = 15_000  # Caps huge CICIDS2017 classes for fast lab training
+MAX_SAMPLES_PER_CLASS: int = 15_000  # use at most 15,000 flows per class so training stays fast
 
 KMEANS_N_CLUSTERS: int = 4
-KMEANS_N_INIT: int = 10            # restarts from 10 random centroid sets, keeps the best
-ISOLATION_FOREST_ESTIMATORS: int = 150  # number of random isolation trees
+KMEANS_N_INIT: int = 10             # try 10 different starting points and keep the best result
+ISOLATION_FOREST_ESTIMATORS: int = 150  # number of random trees it uses
 ISOLATION_FOREST_CONTAMINATION: float = 0.05
 
-RF_N_ESTIMATORS: int = 150     # number of decision trees that vote
-RF_MAX_DEPTH: int = 20         # depth limit keeps trees from memorising single flows
-RF_MIN_SAMPLES_SPLIT: int = 4  # a node needs at least 4 flows before it can split
-RF_MIN_SAMPLES_LEAF: int = 2   # every leaf keeps at least 2 flows (less overfitting)
+RF_N_ESTIMATORS: int = 150     # number of trees that vote
+RF_MAX_DEPTH: int = 20         # limit tree depth, so it learns patterns, not single flows
+RF_MIN_SAMPLES_SPLIT: int = 4  # a tree only makes a new split if at least 4 flows reach it
+RF_MIN_SAMPLES_LEAF: int = 2   # every final answer must be backed by at least 2 flows
 
 HIGH_CONFIDENCE_THRESHOLD: float = 0.70
 ZERO_DAY_ANOMALY_SCORE_THRESHOLD: float = -0.02
@@ -424,7 +424,7 @@ X_train_raw, X_test_raw, y_train, y_test = train_test_split(
     stratify=y,
 )
 
-# Fit log1p + StandardScaler strictly on training data to avoid data leakage.
+# Put all numbers on a similar scale, learned from the training data only.
 scaler = Pipeline(
     steps=[
         ("log1p", FunctionTransformer(np.log1p, feature_names_out="one-to-one")),
@@ -494,7 +494,7 @@ with self._lock:
     elif rev_key in self._flows:
         self._flows[rev_key].add_packet(pkt, is_forward=False)
     else:
-        # First packet of a new flow: its sender is treated as the client
+        # First packet of a new conversation: its sender counts as the starter
         bucket = _FlowBucket(src_ip=pkt.src_ip, dst_ip=pkt.dst_ip,
                              src_port=pkt.src_port, dst_port=pkt.dst_port,
                              protocol=pkt.protocol,
@@ -506,7 +506,7 @@ with self._lock:
 \subsection{\texttt{realtime\_detector.py}: Hybrid Fusion Engine}
 \begin{lstlisting}[language=Python, caption={Scoring and fusion in \texttt{SentinelDetector.analyze\_flow}.}]
 cluster_id = int(self.kmeans.predict(scaled_array)[0])
-iso_pred = int(self.iso_forest.predict(scaled_array)[0])  # 1 = normal, -1 = anomaly
+iso_pred = int(self.iso_forest.predict(scaled_array)[0])  # 1 = normal, -1 = unusual
 anomaly_score = float(self.iso_forest.decision_function(scaled_array)[0])
 is_anomaly = iso_pred == -1
 
@@ -549,9 +549,9 @@ def fit(self, X: pd.DataFrame, y: np.ndarray) -> "_HybridSystem":
 def score(self, X: pd.DataFrame) -> Dict[str, np.ndarray]:
     X_scaled = self.scaler.transform(X)
     rf_pred = self.rf.predict(X_scaled)
-    iso_score = self.iso.decision_function(X_scaled)  # < 0 = anomaly
+    iso_score = self.iso.decision_function(X_scaled)  # below 0 = unusual
     rf_alert = rf_pred != "Benign"
-    # Same rule as realtime_detector: zero-day alert only when RF says Benign
+    # Same rule as realtime_detector: a new-attack alert only when the Random Forest says normal
     iso_alert = (~rf_alert) & (iso_score < 0) & (iso_score < config.ZERO_DAY_ANOMALY_SCORE_THRESHOLD)
     return {"rf_pred": rf_pred, "iso_score": iso_score,
             "rf_alert": rf_alert, "iso_alert": iso_alert, "alert": rf_alert | iso_alert}
@@ -563,7 +563,7 @@ Streamlit reruns the whole script on every click, so the detector is loaded once
 \begin{lstlisting}[language=Python, caption={Cached detector loading in \texttt{dashboard.py}.}]
 @st.cache_resource(show_spinner=False)
 def get_detector() -> Optional[SentinelDetector]:
-    """Load the detector once and share it across reruns (None if models are missing)."""
+    """Load the detector once and keep reusing it (gives None if the models are missing)."""
     if not models_ready():
         return None
     return SentinelDetector()
