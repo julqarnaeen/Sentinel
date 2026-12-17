@@ -24,7 +24,7 @@ os.environ.setdefault("LOKY_MAX_CPU_COUNT", str(os.cpu_count() or 4))
 # ---------------------------------------------------------------------------
 # Every path starts from the folder this file is in, so the project works
 # no matter which folder you run `python main.py` from.
-BASE_DIR: Path = Path(__file__).resolve().parent
+BASE_DIR: Path = Path(__file__).resolve().parent.parent  # the project folder (one level above sentinels/)
 
 DATA_DIR: Path = BASE_DIR / "data"
 RAW_DATA_DIR: Path = DATA_DIR / "raw"              # the original dataset files go here

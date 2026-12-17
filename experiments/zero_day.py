@@ -1,5 +1,5 @@
 """
-experiment_zero_day.py — Extra test: can we catch an attack we never trained on?
+experiments/zero_day.py — Extra test: can we catch an attack we never trained on?
 =================================================================================
 What this file does:
     A "zero-day" attack is a brand-new attack nobody has seen before. Sentinels
@@ -24,15 +24,15 @@ What this file does:
 
     The test is repeated k times on different parts of the data (average ±
     spread), and for two feature lists: all 15 features, and without the port and
-    protocol (see experiment_ablation_cv.py for why the port matters).
+    protocol (see experiments/ablation_cv.py for why the port matters).
 
 What it produces:
     - logs/zero_day_results.json
-    - logs/zero_day_report.md   (tables ready to paste into LAB_REPORT.md)
+    - logs/zero_day_report.md   (tables ready to paste into docs/LAB_REPORT.md)
 
 Usage:
     python main.py --zero-day
-    python experiment_zero_day.py --folds 5
+    python -m experiments.zero_day --folds 5
 """
 
 from __future__ import annotations
@@ -53,9 +53,9 @@ from sklearn.model_selection import StratifiedKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
 
-import config
-from data_preprocessing import _balance_classes, has_external_datasets
-from experiment_ablation_cv import FEATURE_SETS, load_clean_dataset
+from sentinels import config
+from sentinels.data_preprocessing import _balance_classes, has_external_datasets
+from experiments.ablation_cv import FEATURE_SETS, load_clean_dataset
 
 console = Console()
 
@@ -355,7 +355,7 @@ def render_markdown(results: Dict[str, object]) -> str:
 
 
 def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    """The options you can type when running this file on its own (python experiment_zero_day.py)."""
+    """The options you can type when running this file on its own (python -m experiments.zero_day)."""
     parser = argparse.ArgumentParser(description="Leave-one-attack-out zero-day detection test")
     parser.add_argument("--folds", type=int, default=5, help="Number of CV folds (default 5)")
     parser.add_argument("--trees", type=int, default=config.RF_N_ESTIMATORS, help="Random Forest trees")

@@ -38,7 +38,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
-import config
+from sentinels import config
 
 # A flow is identified by: who sends, who receives, which service, which protocol.
 # The sender's own port is left out, so several quick connections from one computer

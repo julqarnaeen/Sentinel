@@ -29,14 +29,14 @@ from pathlib import Path
 from rich.console import Console
 from rich.panel import Panel
 
-import config
+from sentinels import config
 # Each step lives in its own file and is started by one function
-from data_preprocessing import run_preprocessing
-from experiment_ablation_cv import run_ablation_cv
-from experiment_zero_day import run_zero_day_experiment
-from realtime_detector import run_live, run_simulation
-from train_classifier import run_classifier_training
-from train_clustering import run_clustering_training
+from sentinels.data_preprocessing import run_preprocessing
+from experiments.ablation_cv import run_ablation_cv
+from experiments.zero_day import run_zero_day_experiment
+from sentinels.realtime_detector import run_live, run_simulation
+from sentinels.train_classifier import run_classifier_training
+from sentinels.train_clustering import run_clustering_training
 
 # Prints coloured text in the terminal (the welcome box and error messages)
 console = Console()

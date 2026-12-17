@@ -104,44 +104,45 @@ Live packets captured by `scapy` are aggregated over a short sliding time window
 
 ## 4. Python Project Structure — How Many `.py` Files Are Needed?
 
-This project requires **7 core `.py` files**, organized cleanly by responsibility so each stage of the Machine Learning pipeline is modular, testable, and easy to present in a lab evaluation:
+The main code is **7 `.py` files** (six in the `sentinels/` package plus `main.py`), organized cleanly by responsibility so each stage of the Machine Learning pipeline is modular, testable, and easy to present in a lab evaluation:
 
 | # | File Name | Role & Responsibilities |
 | :-: | :--- | :--- |
-| **1** | `config.py` | **Central Configuration.** Stores directory paths (`data/`, `models/`, `logs/`), network interface name, sliding window duration, feature column names, target attack labels, and model hyperparameters. |
-| **2** | `data_preprocessing.py` | **Data Cleaning & Preparation.** Loads raw dataset CSVs, drops `NaN`/`Inf` rows, maps raw attack names into unified classes (`Benign`, `DDoS`, `PortScan`, `BruteForce`), balances/splits train & test sets, fits `StandardScaler`, and saves processed data + scaler. |
-| **3** | `train_clustering.py` | **Unsupervised Anomaly Clustering.** Trains **K-Means** (to cluster traffic profiles) and **Isolation Forest** (to score anomaly outliers). Evaluates silhouette score, saves clustering models, and generates 2D PCA cluster visualizations. |
-| **4** | `train_classifier.py` | **Supervised Attack Classification.** Trains a **Random Forest Classifier** on the scaled features to classify specific cyberattacks. Prints accuracy, precision, recall, F1-score, saves the model, and exports a confusion matrix plot. |
-| **5** | `feature_extractor.py` | **Live Packet-to-Flow Converter.** Uses `scapy` packet callbacks to group packets by `(src_ip, dst_ip, dst_port, protocol)` within a time window and computes the exact statistical features expected by the ML models. |
-| **6** | `realtime_detector.py` | **Real-Time NIDS Engine.** Loads the saved scaler, clustering model, and classifier. Runs either **live packet sniffing** or **simulated traffic replay**, outputs real-time color-coded alerts for anomalies/attacks, and logs incidents to `logs/alerts.csv`. |
+| **1** | `sentinels/config.py` | **Central Configuration.** Stores directory paths (`data/`, `models/`, `logs/`), network interface name, sliding window duration, feature column names, target attack labels, and model hyperparameters. |
+| **2** | `sentinels/data_preprocessing.py` | **Data Cleaning & Preparation.** Loads raw dataset CSVs, drops `NaN`/`Inf` rows, maps raw attack names into unified classes (`Benign`, `DDoS`, `PortScan`, `BruteForce`), balances/splits train & test sets, fits `StandardScaler`, and saves processed data + scaler. |
+| **3** | `sentinels/train_clustering.py` | **Unsupervised Anomaly Clustering.** Trains **K-Means** (to cluster traffic profiles) and **Isolation Forest** (to score anomaly outliers). Evaluates silhouette score, saves clustering models, and generates 2D PCA cluster visualizations. |
+| **4** | `sentinels/train_classifier.py` | **Supervised Attack Classification.** Trains a **Random Forest Classifier** on the scaled features to classify specific cyberattacks. Prints accuracy, precision, recall, F1-score, saves the model, and exports a confusion matrix plot. |
+| **5** | `sentinels/feature_extractor.py` | **Live Packet-to-Flow Converter.** Uses `scapy` packet callbacks to group packets by `(src_ip, dst_ip, dst_port, protocol)` within a time window and computes the exact statistical features expected by the ML models. |
+| **6** | `sentinels/realtime_detector.py` | **Real-Time NIDS Engine.** Loads the saved scaler, clustering model, and classifier. Runs either **live packet sniffing** or **simulated traffic replay**, outputs real-time color-coded alerts for anomalies/attacks, and logs incidents to `logs/alerts.csv`. |
 | **7** | `main.py` | **Unified CLI Entry Point.** Provides a single command-line interface (`--preprocess`, `--train`, `--detect-live`, `--detect-sim`) to run any stage of the Sentinels pipeline. |
 
 ### Complete Directory Layout
 ```text
 Sentinel/
-├── readme.md
-├── LAB_REPORT.md           # Ready-to-submit ML Lab report with real CICIDS2017 results
+├── README.md
 ├── requirements.txt
-├── .gitignore
-├── .streamlit/
-│   └── config.toml         # Dark SOC theme for Streamlit UI
-├── data/
-│   ├── raw/                # CICIDS2017 CSV/Parquet datasets (auto-generates synthetic fallback if empty)
-│   └── processed/          # Scaled train/test splits & simulation replay CSV
-├── models/                 # Saved .joblib models (scaler, kmeans, isolation_forest, rf_classifier) + cluster_profiles.json
-├── logs/                   # Real-time alerts (alerts.csv, alerts.log), metrics JSON & plots (.png)
+├── main.py                     # Command-line entry point (--preprocess, --train, --detect-sim, ...)
+├── dashboard.py                # Web dashboard (streamlit run dashboard.py)
+├── sentinels/                  # The main code
+│   ├── config.py               # Settings: folders, the 15 features, model settings
+│   ├── data_preprocessing.py   # Clean CICIDS2017, balance classes, split, scale
+│   ├── train_clustering.py     # K-Means + Isolation Forest training and PCA plot
+│   ├── train_classifier.py     # Random Forest training, scores and confusion matrix
+│   ├── feature_extractor.py    # Turns packets (live or .pcap) into flows
+│   └── realtime_detector.py    # Checks each flow with all models and raises alerts
+├── experiments/                # Extra tests of how trustworthy the results are
+│   ├── ablation_cv.py          # Remove the port + 5-fold cross-validation
+│   └── zero_day.py             # Hide one attack type and see if it is still caught
 ├── tests/
-│   └── test_sentinels.py   # Automated pytest suite (preprocessing, FlowAggregator, Scapy PCAP, detector, CLI, experiments, bug regressions)
-├── config.py               # Central configuration & 15-feature schema
-├── data_preprocessing.py   # Data cleaning, CICIDS2017 CSV/Parquet mapping, log1p+StandardScaler pipeline
-├── train_clustering.py     # K-Means + Isolation Forest training & 2D PCA cluster visualization
-├── train_classifier.py     # Random Forest training, evaluation report & confusion matrix
-├── feature_extractor.py    # Scapy live packet-to-flow window aggregator & PCAP reader
-├── realtime_detector.py    # Hybrid real-time detection engine, alert logger & Rich CLI dashboard
-├── main.py                 # Unified CLI entry point
-├── experiment_ablation_cv.py # Port ablation + stratified k-fold cross-validation experiment
-├── experiment_zero_day.py  # Leave-one-attack-out zero-day detection test
-└── dashboard.py            # Dark-mode Streamlit SOC web dashboard
+│   └── test_sentinels.py       # 22 automatic tests (pytest)
+├── docs/
+│   └── LAB_REPORT.md           # Lab report with the real CICIDS2017 results
+├── data/
+│   ├── raw/                    # CICIDS2017 files (you download them)
+│   └── processed/              # Made by --preprocess
+├── models/                     # Made by --train
+├── logs/                       # Results: charts, scores, experiment reports
+└── .streamlit/config.toml      # Dashboard colour theme
 ```
 
 ### What is in each folder (and why some look empty on GitHub)
@@ -153,7 +154,6 @@ Sentinel/
 | `models/` | The trained scaler and models (`.joblib`) and `cluster_profiles.json` (about 8 MB). | **No** — they are rebuilt by `--train`, so the folder is empty on GitHub. Run Step 2 below to fill it. |
 | `logs/` | The results: charts (`.png`), scores (`.json`) and experiment reports (`.md`). | **Yes** — so the numbers in the report can be checked without retraining. The alert logs (`alerts.csv`, `alerts.log`) are not kept, because they change on every run. |
 | `tests/` | The automatic checks (`pytest`). | Yes |
-| `report/` | The LaTeX project report, its figures and the finished PDF. | Yes |
 
 An empty `models/` folder is normal: the models are not stored in git, you create them on your own computer with `python main.py --preprocess` and `python main.py --train`.
 
@@ -210,7 +210,7 @@ Choose any mode below:
   ```
 
 - **Option E — Live Network Interface Sniffing (Optional):**
-  > The live and `.pcap` modes run, but they rarely detect attacks: some features are computed differently from the CICIDS2017 training data (see `LAB_REPORT.md` Section 4.7). For a demo, use Options A or B.
+  > The live and `.pcap` modes run, but they rarely detect attacks: some features are computed differently from the CICIDS2017 training data (see `docs/LAB_REPORT.md` Section 4.7). For a demo, use Options A or B.
   - **Windows:** Install [Npcap](https://npcap.com/) (tick *WinPcap API-compatible Mode*) and open an **Administrator** terminal.
   - **Linux / macOS:** Install `libpcap` (`sudo apt install libpcap-dev`) and run with `sudo`.
   ```bash
@@ -222,13 +222,13 @@ Retrains the Random Forest with and without the destination port, under stratifi
 ```bash
 python main.py --ablation
 ```
-Results are saved to `logs/ablation_cv_report.md` (Markdown tables) and `logs/ablation_cv_results.json`. See Section 4.5 of `LAB_REPORT.md` for the findings.
+Results are saved to `logs/ablation_cv_report.md` (Markdown tables) and `logs/ablation_cv_results.json`. See Section 4.5 of `docs/LAB_REPORT.md` for the findings.
 
 To test zero-day detection, hold out each attack class in turn and check whether the system still raises an alert on it (about 8 minutes):
 ```bash
 python main.py --zero-day
 ```
-Results: `logs/zero_day_report.md` and `logs/zero_day_results.json` (findings in Section 4.6 of `LAB_REPORT.md`).
+Results: `logs/zero_day_report.md` and `logs/zero_day_results.json` (findings in Section 4.6 of `docs/LAB_REPORT.md`).
 
 ### Step 5: Run Automated Tests (Optional)
 ```bash
@@ -254,23 +254,23 @@ Trained & evaluated on **58,832 balanced flows** from the official **CICIDS2017*
 | **Random Forest Macro F1-Score** | **`0.9987`** (Benign `0.9977` · DDoS `0.9988` · PortScan `0.9998` · BruteForce `0.9986`) |
 | **K-Means Silhouette Score (`k=4`)** | **`0.4862`** (all 4 classes separated into distinct unsupervised clusters) |
 | **Isolation Forest Benign FPR** | **`5.0%`** (baseline novelty detector for zero-day anomalies) |
-| **Unseen-attack detection (leave-one-attack-out)** | **`0–5%`** at the shipped threshold — zero-day detection does not yet work on real data (see `LAB_REPORT.md` §4.6) |
+| **Unseen-attack detection (leave-one-attack-out)** | **`0–5%`** at the shipped threshold — zero-day detection does not yet work on real data (see `docs/LAB_REPORT.md` §4.6) |
 | **5-Fold CV Accuracy (all features)** | **`99.90% ± 0.03`** |
 | **5-Fold CV Accuracy without port & protocol** | **`98.40% ± 0.14`** (`99.51%` on deduplicated data; port alone gives `96.03%`) |
 | **Automated Test Suite (`pytest`)** | **22 tests** (`python -m pytest tests/test_sentinels.py -v`); the trained-model test is skipped until you run `--preprocess` and `--train` |
 
 ### ✅ Completed
 - [x] Project directory layout (`data/`, `models/`, `logs/`, `tests/`), `requirements.txt`, and `.gitignore`.
-- [x] All **7 core Python modules** (`config.py`, `data_preprocessing.py`, `train_clustering.py`, `train_classifier.py`, `feature_extractor.py`, `realtime_detector.py`, `main.py`) with clear architectural and inline comments.
+- [x] All **7 core Python modules** (the six files in `sentinels/` plus `main.py`) with clear architectural and inline comments.
 - [x] Real **CICIDS2017** CSV & Parquet ingestion with `log1p + StandardScaler` pipeline (plus synthetic fallback when `data/raw/` is empty).
 - [x] Unsupervised engine (**K-Means** + **Isolation Forest**) with post-hoc cluster risk profiling and 2D PCA plots (`logs/pca_clusters.png`).
 - [x] Supervised engine (**Random Forest**) with per-class metrics (`logs/evaluation_metrics.json`), Confusion Matrix (`logs/confusion_matrix.png`), and Feature Importance plot (`logs/feature_importance.png`).
 - [x] Hybrid real-time detection engine (`--detect-sim`, `--pcap`, `--detect-live`) with zero-day anomaly flagging, `rich` CLI dashboard, and `logs/alerts.csv` + `logs/alerts.log`.
 - [x] Scapy packet capture & `.pcap` replay verified via automated `pytest` suite (`tests/test_sentinels.py`).
 - [x] Dark-mode Streamlit SOC web dashboard (`dashboard.py` + `.streamlit/config.toml`) verified via `AppTest`.
-- [x] Port-ablation + stratified 5-fold cross-validation experiment (`experiment_ablation_cv.py`, `python main.py --ablation`).
-- [x] Leave-one-attack-out zero-day test (`experiment_zero_day.py`, `python main.py --zero-day`).
-- [x] Ready-to-submit lab report (`LAB_REPORT.md`).
+- [x] Port-ablation + stratified 5-fold cross-validation experiment (`experiments/ablation_cv.py`, `python main.py --ablation`).
+- [x] Leave-one-attack-out zero-day test (`experiments/zero_day.py`, `python main.py --zero-day`).
+- [x] Ready-to-submit lab report (`docs/LAB_REPORT.md`).
 
 ### 📝 Local Machine Prerequisite (Only for Live Sniffing Mode)
 - To run `python main.py --detect-live` on Windows, install [Npcap](https://npcap.com/) (with *WinPcap API-compatible mode* enabled) and run the command in an Administrator terminal. All other modes (`--preprocess`, `--train`, `--detect-sim`, `--pcap`, and `streamlit run dashboard.py`) work immediately without Npcap.

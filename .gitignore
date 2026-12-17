@@ -27,3 +27,7 @@ logs/*.log
 Thumbs.db
 .vscode/
 .idea/
+
+# Course report and its writing tool are kept on our own computers, not on GitHub
+report/
+.claude/

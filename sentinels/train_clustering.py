@@ -43,7 +43,7 @@ from sklearn.decomposition import PCA
 from sklearn.ensemble import IsolationForest
 from sklearn.metrics import silhouette_score
 
-import config
+from sentinels import config
 
 console = Console()
 
