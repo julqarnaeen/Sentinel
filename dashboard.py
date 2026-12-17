@@ -1,27 +1,29 @@
 """
-dashboard.py — Optional Streamlit SOC Web Interface for Sentinels NIDS
-======================================================================
-Role in Architecture:
-    Provides an optional dark-mode Security Operations Center (SOC) web UI on
-    top of the exact same `SentinelDetector`, preprocessing, and training
-    modules used by the CLI. Launch with:
+dashboard.py — The optional web page for Sentinels
+==================================================
+What this file does:
+    Shows Sentinels as a dark-themed web page, like the screens a security
+    team watches all day. It uses exactly the same detector, cleaning and
+    training code as the command-line version; it is just a nicer way to use it.
+    Start it with:
 
         streamlit run dashboard.py
 
-Tabs Included:
-    1. Live Threat Monitor       — Streams simulated traffic with KPIs & Altair charts.
-    2. Model Analytics & Plots   — Displays RF metrics, K-Means profiles & saved PNGs.
-    3. Interactive Flow Inspector — Lets you tweak flow features to test predictions live.
-    4. Alert Logs & Export       — Searches `logs/alerts.csv` & `logs/alerts.log`.
+The four tabs:
+    1. Live Threat Monitor        — plays saved traffic as if live, with totals and charts.
+    2. Model Analytics & Plots    — the Random Forest scores, the K-Means groups and the saved pictures.
+    3. Interactive Flow Inspector — change a flow's numbers yourself and see the verdict change.
+    4. Alert Logs & Export        — search and download `logs/alerts.csv` and `logs/alerts.log`.
 
 How Streamlit runs this file (important for reading the code):
-    - Streamlit re-runs this whole script from top to bottom every time the user
-      clicks a button or changes a widget. Each widget call (st.button,
-      st.slider, ...) returns its *current* value during that run.
-    - Anything that must survive between runs (the replayed flow feed, the
-      replay position, the chosen preset) is kept in `st.session_state`.
+    - Streamlit runs this whole file again, from top to bottom, every time the
+      user clicks a button or moves a slider. Each control (st.button,
+      st.slider, ...) gives back its value at that moment.
+    - Anything that must be remembered between runs (the list of flows shown,
+      how far the replay got, the chosen example) is kept in `st.session_state`
+      (Streamlit's memory for one browser tab).
     - `@st.cache_resource` / `@st.cache_data` keep the loaded models and the
-      replay CSV in memory, so they are not reloaded on every click.
+      replay file in memory, so they are not loaded again on every click.
 """
 
 from __future__ import annotations
@@ -45,9 +47,9 @@ from train_classifier import run_classifier_training
 from train_clustering import run_clustering_training
 
 # ---------------------------------------------------------------------------
-# Page Configuration & Custom Dark SOC Styling
+# Page setup and the dark colour theme
 # ---------------------------------------------------------------------------
-# Must be the first Streamlit call: wide layout and the browser-tab title/icon
+# This must come before any other Streamlit call: use the full page width, and set the tab title and icon
 st.set_page_config(
     page_title="Sentinels NIDS — Security Operations Center",
     page_icon="🛡️",
@@ -267,10 +269,10 @@ CUSTOM_CSS = """
 </style>
 """
 
-# Inject the dark theme CSS (unsafe_allow_html lets raw HTML/CSS through)
+# Add our own styling (CSS) for the dark look (unsafe_allow_html lets the style code through)
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
-# One fixed colour per traffic class, used by every chart so colours stay consistent
+# One fixed colour for each traffic class, so every chart uses the same colours
 CLASS_COLORS = {
     "Benign": "#10B981",
     "DDoS": "#EF4444",
@@ -278,7 +280,7 @@ CLASS_COLORS = {
     "BruteForce": "#A855F7",
 }
 
-# Accent colour per alert severity (verdict box and table highlighting)
+# One colour for each alert level (used for the verdict box and to colour table cells)
 SEVERITY_COLORS = {
     "CRITICAL": "#EF4444",
     "HIGH": "#F97316",
@@ -286,12 +288,12 @@ SEVERITY_COLORS = {
     "NORMAL": "#10B981",
 }
 
-# Flow Inspector presets. The four known-traffic presets are real flows taken from the
-# CICIDS2017 files the models are trained on (typical members of their class), so the
-# Random Forest recognises them. Note that CICIDS2017 measures packet length as *payload*
-# bytes (often 0-6 for scans and floods), and that its LOIC DDoS flood appears as many
-# small, slow flows rather than one huge burst. The zero-day preset is hand-made and is
-# meant to be classified Benign by the Random Forest but flagged by the Isolation Forest.
+# Ready-made examples for the Flow Inspector tab. The four normal/attack examples are
+# real, typical flows copied from the CICIDS2017 files the models learned from, so the
+# Random Forest recognises them. Two surprises in this dataset: packet length counts only
+# the data inside the packet (often 0-6 bytes for scans and floods), and its DDoS attack
+# shows up as many small, slow flows, not one huge burst. The zero-day example is made up
+# by hand: the Random Forest should call it normal, but the Isolation Forest should flag it.
 FLOW_PRESETS: Dict[str, Dict[str, Any]] = {
     "Normal HTTPS Browsing": {
         "destination_port": 443,
@@ -382,10 +384,10 @@ FLOW_PRESETS: Dict[str, Dict[str, Any]] = {
 
 
 # ---------------------------------------------------------------------------
-# Cached Loaders & Helper Renderers
+# Loading things once, and small drawing helpers
 # ---------------------------------------------------------------------------
 def models_ready() -> bool:
-    """True when all four trained model files exist in models/."""
+    """True if all four trained model files are in models/."""
     required = [
         config.SCALER_PATH,
         config.KMEANS_MODEL_PATH,
@@ -397,10 +399,10 @@ def models_ready() -> bool:
 
 @st.cache_resource(show_spinner=False)
 def get_detector() -> Optional[SentinelDetector]:
-    """Load the detector once and share it across reruns (None if models are missing).
+    """Load the detector once and keep reusing it (gives None if the models are missing).
 
-    cache_resource keeps the same object in memory; the cache is cleared after
-    retraining so the new models are picked up.
+    cache_resource keeps it in memory between runs. After retraining, this memory is
+    cleared so the new models are loaded.
     """
     if not models_ready():
         return None
@@ -409,7 +411,7 @@ def get_detector() -> Optional[SentinelDetector]:
 
 @st.cache_data(show_spinner=False)
 def load_simulation_flows() -> List[Dict[str, Any]]:
-    """Load the held-out replay flows (data/processed/simulation_traffic.csv) as dicts, cached."""
+    """Load the test flows to replay (data/processed/simulation_traffic.csv), once."""
     if not config.SIMULATION_DATA_PATH.exists():
         return []
     df = pd.read_csv(config.SIMULATION_DATA_PATH)
@@ -417,7 +419,7 @@ def load_simulation_flows() -> List[Dict[str, Any]]:
 
 
 def load_json_safe(path: Path) -> Dict[str, Any]:
-    """Read a metrics JSON file, or return {} if it has not been created yet."""
+    """Read a results file (JSON), or give back {} if it does not exist yet."""
     if not path.exists():
         return {}
     with open(path, "r", encoding="utf-8") as fh:
@@ -425,7 +427,7 @@ def load_json_safe(path: Path) -> Dict[str, Any]:
 
 
 def render_kpi_card(label: str, value: str, delta: str, accent: str = "#38BDF8") -> None:
-    """Draw one metric card (label, big value, small caption) styled by the custom CSS."""
+    """Draw one small box with a name, a big number and a short note under it."""
     st.markdown(
         f"""
         <div class="kpi-card" style="--accent: {accent};">
@@ -439,10 +441,10 @@ def render_kpi_card(label: str, value: str, delta: str, accent: str = "#38BDF8")
 
 
 def init_session_state() -> None:
-    """Create the values that must persist between reruns, only on the very first run.
+    """Set up the values that must be remembered between runs (only on the very first run).
 
-    feed_records = rows shown in the live feed; sim_cursor = position in the replay
-    file; preset_name = the Flow Inspector preset currently selected.
+    feed_records = the rows in the live table; sim_cursor = how far into the replay
+    file we are; preset_name = the example chosen in the Flow Inspector.
     """
     if "feed_records" not in st.session_state:
         st.session_state.feed_records = []
@@ -453,7 +455,7 @@ def init_session_state() -> None:
 
 
 def _result_to_row(idx: int, res: DetectionResult) -> Dict[str, Any]:
-    """Turn a DetectionResult into one display row of the live feed table."""
+    """Turn one detection result into one row of the live table."""
     return {
         "Flow #": idx,
         "Time": res.timestamp,
@@ -471,7 +473,7 @@ def _result_to_row(idx: int, res: DetectionResult) -> Dict[str, Any]:
 
 
 def _style_severity(val: str) -> str:
-    """Return the CSS that colours a table cell according to its severity value."""
+    """Give back the colour style for a table cell, based on its alert level."""
     palette = {
         "CRITICAL": "background-color: rgba(239, 68, 68, 0.25); color: #FCA5A5; font-weight: 700;",
         "HIGH": "background-color: rgba(249, 115, 22, 0.22); color: #FDBA74; font-weight: 700;",
@@ -486,12 +488,12 @@ def _render_live_dashboard_content(
     severity_filter: List[str],
     class_filter: List[str],
 ) -> None:
-    """Render KPI cards, interactive Altair charts, and styled threat table."""
+    """Draw the total boxes, the two charts and the coloured table of flows."""
     total = len(records)
     counts = Counter(r["Class"] for r in records)
     alerts = sum(1 for r in records if r["Severity"] != "NORMAL")
     zero_days = sum(1 for r in records if str(r["Verdict"]).startswith("Zero-Day"))
-    threats = counts["DDoS"] + counts["PortScan"] + counts["BruteForce"]  # flows the RF labelled as attacks
+    threats = counts["DDoS"] + counts["PortScan"] + counts["BruteForce"]  # flows the Random Forest called an attack
     threat_pct = (threats / total * 100.0) if total else 0.0
 
     k1, k2, k3, k4, k5 = st.columns(5)
@@ -537,7 +539,7 @@ def _render_live_dashboard_content(
 
     df_feed = pd.DataFrame(records)
 
-    # Row of 2 interactive Altair charts
+    # Two charts side by side
     c_left, c_right = st.columns([1.0, 1.55])
 
     with c_left:
@@ -575,8 +577,8 @@ def _render_live_dashboard_content(
             '<div class="soc-card-title">📈 Real-Time Isolation Forest Anomaly Score Stream</div>',
             unsafe_allow_html=True,
         )
-        # Only the latest 80 flows, so the chart stays readable; the red dashed line at 0
-        # is the Isolation Forest boundary (below 0 = anomaly)
+        # Only the latest 80 flows, so the chart stays readable. The red dashed line at 0
+        # is the Isolation Forest's border (below 0 = unusual)
         tail_df = df_feed.tail(80)
         base = alt.Chart(tail_df).encode(
             x=alt.X("Flow #:Q", title="Flow Sequence #", axis=alt.Axis(labelColor="#94A3B8", titleColor="#94A3B8", gridColor="#1E293B")),
@@ -607,9 +609,9 @@ def _render_live_dashboard_content(
         )
         st.altair_chart(timeline, width="stretch")
 
-    # Filtered live feed table
+    # The live table, with filters
     st.markdown('<div class="soc-card-title">🚨 Live Intrusion Detection Feed</div>', unsafe_allow_html=True)
-    # Apply the two filters, newest first ([::-1] reverses the order)
+    # Apply the two filters and show the newest first ([::-1] flips the order)
     filtered = df_feed[
         df_feed["Severity"].isin(severity_filter) & df_feed["Class"].isin(class_filter)
     ].iloc[::-1]
@@ -626,17 +628,17 @@ def _render_live_dashboard_content(
 
 
 # ---------------------------------------------------------------------------
-# Main Application Layout
+# The page layout
 # ---------------------------------------------------------------------------
 def main() -> None:
-    """Build the whole page: sidebar controls, header, and the four tabs."""
+    """Build the whole page: the side panel, the title bar and the four tabs."""
     config.ensure_directories()
     init_session_state()
 
     ready = models_ready()
     detector = get_detector() if ready else None
 
-    # ---- Sidebar Control Center ----
+    # ---- Side panel with the main buttons ----
     with st.sidebar:
         st.markdown(
             """
@@ -670,9 +672,9 @@ def main() -> None:
         if st.button("🔄 Run Preprocessing", width="stretch"):
             with st.spinner("Cleaning dataset, splitting 80/20 & fitting StandardScaler..."):
                 run_preprocessing()
-            # New replay data and a new scaler were written, and preprocessing deleted the
-            # models trained with the old scaler: drop every cached copy (including the
-            # loaded detector) so the page asks for retraining instead of using stale models.
+            # Step 1 just wrote new replay data and a new scaler, and deleted the models that
+            # matched the old scaler. So forget everything kept in memory (including the
+            # loaded detector); the page then asks for retraining instead of using old models.
             st.cache_data.clear()
             st.cache_resource.clear()
             st.toast("Preprocessing complete! Now click Train All ML Models.", icon="✅")
@@ -684,7 +686,7 @@ def main() -> None:
                     run_preprocessing()
                 run_clustering_training()
                 run_classifier_training()
-            # Clear caches so the freshly trained models and metrics are loaded
+            # Forget what was kept in memory, so the new models and scores are loaded
             st.cache_resource.clear()
             st.cache_data.clear()
             st.toast("Training complete! Plots & models updated.", icon="🎯")
@@ -697,9 +699,9 @@ def main() -> None:
             type=["csv", "parquet"],
             label_visibility="collapsed",
         )
-        # The upload is only saved; the user then runs preprocessing and training on it.
-        # The file name comes from the browser, so it is reduced to a plain name inside
-        # data/raw/ (a name like "../../x.csv" must not write anywhere else).
+        # The uploaded file is only saved; the user then runs steps 1 and 2 on it.
+        # The file name comes from the browser and cannot be trusted, so we keep only the
+        # plain name and save it in data/raw/ (a name like "../../x.csv" must not escape).
         if uploaded is not None:
             try:
                 dest = safe_raw_upload_path(uploaded.name)
@@ -712,7 +714,7 @@ def main() -> None:
         st.divider()
         st.caption("Tip: For live interface capture with Npcap, run `python main.py --detect-live` as Administrator.")
 
-    # ---- Top SOC Hero Header ----
+    # ---- Big title bar at the top ----
     status_cls = "" if ready else "warn"
     status_txt = "NIDS Engine Active" if ready else "Setup Required — Click Train"
     st.markdown(
@@ -734,7 +736,7 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
-    # Without trained models the tabs cannot work, so stop here with instructions
+    # Without trained models the tabs cannot work, so show what to do and stop here
     if not ready or detector is None:
         st.warning(
             "Trained models were not found in `models/`. Click **Train All ML Models** in the sidebar "
@@ -742,7 +744,7 @@ def main() -> None:
         )
         return
 
-    # ---- Main Navigation Tabs ----
+    # ---- The four tabs ----
     tab_live, tab_analytics, tab_simulator, tab_logs = st.tabs(
         [
             "⚡ Live Threat Monitor",
@@ -784,18 +786,18 @@ def main() -> None:
                 default=config.TARGET_CLASSES,
             )
 
-        # Button handlers. st.button returns True only in the rerun triggered by its click.
+        # What the buttons do. st.button is True only in the run caused by clicking it.
         if reset_btn:
             st.session_state.feed_records = []
             st.session_state.sim_cursor = 0
             st.rerun()
 
-        # Empty slot that is redrawn after every flow, which animates the stream
+        # An empty space that is redrawn after every flow, so the table looks like it is moving
         live_placeholder = st.empty()
 
         if step_btn and sim_flows:
             for _ in range(15):
-                # The modulo wraps around to the start when the replay file runs out
+                # When the replay file runs out, start again from the beginning (% does this)
                 idx = st.session_state.sim_cursor % len(sim_flows)
                 flow = dict(sim_flows[idx])
                 flow["timestamp"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
@@ -823,10 +825,10 @@ def main() -> None:
                     (step_i + 1) / stream_count,
                     text=f"Analyzing flow #{st.session_state.sim_cursor} ({step_i + 1}/{stream_count})...",
                 )
-                time.sleep(stream_delay)  # pause so the stream is visible to the audience
+                time.sleep(stream_delay)  # short pause so people can follow the flows
             progress.empty()
         else:
-            # No streaming this run: just draw the current feed
+            # Not playing right now: just draw the table as it is
             with live_placeholder.container():
                 _render_live_dashboard_content(
                     st.session_state.feed_records,
@@ -838,7 +840,7 @@ def main() -> None:
     # TAB 2: MODEL ANALYTICS & PLOTS
     # =====================================================================
     with tab_analytics:
-        # Everything here is read from files written during training; nothing is recomputed
+        # Everything here is read from files saved during training; nothing is calculated again
         eval_metrics = load_json_safe(config.EVALUATION_METRICS_PATH)
         clust_metrics = load_json_safe(config.CLUSTERING_METRICS_PATH)
         cluster_profiles = load_json_safe(config.CLUSTER_PROFILES_PATH)
@@ -868,7 +870,7 @@ def main() -> None:
 
         st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
 
-        # Per-class metrics table + K-Means cluster profiles side-by-side
+        # Scores for each class, and the K-Means groups, side by side
         col_cls, col_clst = st.columns([1.15, 1.0])
         with col_cls:
             st.markdown('<div class="soc-card-title">📋 Per-Class Random Forest Report</div>', unsafe_allow_html=True)
@@ -932,7 +934,7 @@ def main() -> None:
                 )
 
     # =====================================================================
-    # TAB 3: INTERACTIVE FLOW INSPECTOR (LIVE WHAT-IF LAB DEMO)
+    # TAB 3: INTERACTIVE FLOW INSPECTOR (try what-if changes live)
     # =====================================================================
     with tab_simulator:
         st.markdown(
@@ -942,17 +944,17 @@ def main() -> None:
 
         p_col1, p_col2 = st.columns([1.6, 1.0])
         with p_col1:
-            # Bound to session_state via `key` so every selection applies on the first click
-            # (passing a changing `index` made Streamlit drop every second selection).
+            # Linked to Streamlit's memory through `key`, so every choice works on the first
+            # click (the old way made Streamlit ignore every second choice).
             selected_preset = st.selectbox(
                 "Load Attack / Traffic Scenario Preset",
                 options=list(FLOW_PRESETS.keys()),
                 key="preset_name",
             )
         with p_col2:
-            # A button, not a toggle: Streamlit reruns this code on every click anywhere on
-            # the page, so a switch that stays on would log the same flow again each time.
-            # st.button is True only in the one rerun caused by clicking it.
+            # A button, not an on/off switch: this code runs again on every click anywhere on
+            # the page, so a switch left on would save the same flow again and again.
+            # st.button is True only in the one run caused by clicking it.
             log_clicked = st.button("📝 Log this flow to alerts.csv", width="stretch")
 
         preset = FLOW_PRESETS[selected_preset]
@@ -983,9 +985,9 @@ def main() -> None:
             fin_cnt = st.number_input("FIN Flag Count", min_value=0, max_value=100, value=int(preset["fin_flag_count"]))
             psh_cnt = st.number_input("PSH Flag Count", min_value=0, max_value=1000, value=int(preset["psh_flag_count"]))
 
-        # Every widget change reruns the script, so the flow below is rebuilt and
-        # re-analysed immediately: the verdict updates live as values are edited.
-        # The IPs are display-only; the models only use the 15 features.
+        # Every change to a slider or box runs the file again, so the flow below is
+        # rebuilt and checked again straight away: the verdict changes as you edit.
+        # The IP addresses are only for show; the models use only the 15 features.
         custom_flow = {
             "src_ip": "203.0.113.42" if selected_preset != "Normal HTTPS Browsing" else "192.168.1.25",
             "dst_ip": "10.0.0.10",
@@ -1006,7 +1008,7 @@ def main() -> None:
             "packet_iat_mean": float(iat_mean),
         }
 
-        # Logged only when the button was just clicked, and only if the verdict is not NORMAL
+        # Saved to the logs only right after the button click, and only if it is not NORMAL
         res = detector.analyze_flow(custom_flow, log_alert=log_clicked)
         if log_clicked:
             if res.severity == "NORMAL":
@@ -1014,8 +1016,8 @@ def main() -> None:
             else:
                 st.toast(f"Logged {res.severity} alert: {res.verdict}", icon="📝")
 
-        # Compute full RF probability distribution for bar chart (analyze_flow only
-        # returns the top class, so the scaler and forest are called directly here)
+        # For the bar chart we want the vote share of EVERY class. analyze_flow only gives
+        # the winning class, so here we call the scaler and the Random Forest directly.
         raw_df = pd.DataFrame(
             [{col: float(custom_flow[col]) for col in config.FEATURE_COLUMNS}],
             columns=config.FEATURE_COLUMNS,
@@ -1096,7 +1098,7 @@ def main() -> None:
                     width="stretch",
                 )
         with l_head3:
-            # Deletes both log files and recreates an empty CSV with its header row
+            # Deletes both log files and makes a new, empty CSV with just the column names
             if st.button("🗑 Clear Logs", width="stretch"):
                 if config.ALERTS_CSV_PATH.exists():
                     config.ALERTS_CSV_PATH.unlink()
@@ -1108,7 +1110,7 @@ def main() -> None:
 
         if config.ALERTS_CSV_PATH.exists():
             alerts_df = pd.read_csv(config.ALERTS_CSV_PATH)
-            # Case-insensitive text search across every column of every alert
+            # Search for the typed text in every column of every alert (capitals do not matter)
             if search_ip.strip():
                 mask = alerts_df.astype(str).apply(
                     lambda col: col.str.contains(search_ip.strip(), case=False, na=False)
@@ -1128,10 +1130,10 @@ def main() -> None:
 
         st.markdown('<div class="soc-card-title">🖥️ Raw Security Log (`logs/alerts.log`)</div>', unsafe_allow_html=True)
         if config.ALERTS_LOG_PATH.exists():
-            log_lines = config.ALERTS_LOG_PATH.read_text(encoding="utf-8").splitlines()[-60:]  # last 60 lines
+            log_lines = config.ALERTS_LOG_PATH.read_text(encoding="utf-8").splitlines()[-60:]  # only the last 60 lines
             log_text = "\n".join(reversed(log_lines)) if log_lines else "Log file is empty."
-            # Escape the text: log lines contain IPs/verdicts from replayed files, which must
-            # be shown as text, never interpreted as HTML by the browser.
+            # Make the text safe first: log lines contain text from replayed files, which must
+            # be shown as plain text and never run by the browser as web-page code.
             log_text = html.escape(log_text)
             st.markdown(f'<div class="log-terminal">{log_text}</div>', unsafe_allow_html=True)
         else:

@@ -16,12 +16,11 @@ data/processed/*.csv
 models/*.joblib
 models/*.json
 
-# Runtime logs & generated plots
+# Alert logs change on every detection run, so they are not kept in git.
+# The results in logs/ (plots, metrics .json, experiment reports .md) ARE kept,
+# so the scores in the report can be checked without retraining.
 logs/*.csv
 logs/*.log
-logs/*.png
-logs/*.json
-logs/*.md
 
 # OS & IDE files
 .DS_Store

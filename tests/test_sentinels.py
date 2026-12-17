@@ -1,17 +1,22 @@
 """
-tests/test_sentinels.py — Automated Test Suite for Sentinels NIDS
-=================================================================
-Covers:
-    1. CICIDS2017 schema normalization (leading-space headers, missing Protocol
-       inference, Inf/NaN/negative cleaning, label mapping).
-    2. Bidirectional sliding-window packet aggregation (`FlowAggregator`).
-    3. Scapy packet parsing (`scapy_packet_to_record`) & offline `.pcap` replay
-       (`extract_flows_from_pcap`).
-    4. Trained hybrid engine (`SentinelDetector`) inference, zero-day fusion,
-       and dry-run isolation (`log_alert=False`).
-    5. CLI entry point (`main.py`).
-    6. Port ablation + cross-validation experiment (on synthetic data, small settings).
-    7. Leave-one-attack-out zero-day experiment (on synthetic data, small settings).
+tests/test_sentinels.py — Automatic checks that Sentinels still works
+=====================================================================
+What this file does:
+    Each test feeds the program a small, known input and checks the answer.
+    If someone breaks something later, a test fails and shows where.
+
+What is checked:
+    1. Cleaning the CICIDS2017 data (column names with extra spaces, guessing
+       the missing protocol, removing broken values, turning labels into our 4 classes).
+    2. Grouping packets into flows, in both directions (`FlowAggregator`).
+    3. Reading packets with Scapy (`scapy_packet_to_record`) and turning a saved
+       `.pcap` file into flows (`extract_flows_from_pcap`).
+    4. The trained detector (`SentinelDetector`): its answers, the new-attack rule,
+       and that a test run (`log_alert=False`) writes nothing to the alert files.
+    5. Running `main.py` from the command line.
+    6. The "remove the port + test many times" experiment (on small made-up data).
+    7. The "hide one attack type" experiment (on small made-up data).
+    8. Checks for bugs we fixed, so they never come back.
 
 Run with:  python -m pytest tests/test_sentinels.py -v
 Test 4 needs trained models and is skipped until `python main.py --preprocess`
@@ -27,7 +32,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-# Ensure Sentinel root is importable regardless of working directory
+# Let Python find the project files, whichever folder the tests are started from
 SENTINEL_ROOT = Path(__file__).resolve().parent.parent
 if str(SENTINEL_ROOT) not in sys.path:
     sys.path.insert(0, str(SENTINEL_ROOT))
@@ -45,12 +50,12 @@ from realtime_detector import SentinelDetector
 
 
 # ---------------------------------------------------------------------------
-# 1. Data Preprocessing & CICIDS2017 Schema Normalization Tests
+# 1. Cleaning the data
 # ---------------------------------------------------------------------------
 def test_cicids2017_column_and_label_normalization():
-    """Verify messy CICIDS2017 headers, missing Protocol, Inf/NaN, and Patator labels."""
-    # Six hand-made rows in the real CICIDS2017 format: leading spaces in the headers,
-    # no Protocol column, one Infinity value (row 5) and raw attack labels.
+    """Messy column names, a missing protocol, broken values and raw labels are all handled."""
+    # Six hand-made rows in the real CICIDS2017 layout: spaces before column names,
+    # no Protocol column, one "Infinity" value (row 5) and the original attack labels.
     raw = pd.DataFrame(
         {
             " Destination Port": [80, 53, 22, 21, 80, 443],
@@ -73,41 +78,41 @@ def test_cicids2017_column_and_label_normalization():
 
     cleaned = _normalize_dataframe(raw)
 
-    # Row with np.inf must be dropped -> 5 rows remain
+    # The row with Infinity must be thrown away -> 5 rows remain
     assert len(cleaned) == 5
     assert list(cleaned.columns) == config.FEATURE_COLUMNS + [config.LABEL_COLUMN]
 
-    # Protocol inferred as UDP (17) for DNS port 53 with zero TCP flags, TCP (6) otherwise
+    # Port 53 (DNS) with no TCP flags is guessed as UDP (17); the others as TCP (6)
     dns_row = cleaned[cleaned["destination_port"] == 53.0].iloc[0]
     http_row = cleaned[cleaned["destination_port"] == 80.0].iloc[0]
     assert dns_row["protocol"] == 17.0
     assert http_row["protocol"] == 6.0
 
-    # Unified 4-class mapping verified
+    # The original labels became our 4 classes
     labels = set(cleaned[config.LABEL_COLUMN])
     assert labels == {"Benign", "BruteForce", "DDoS"}
 
 
 # ---------------------------------------------------------------------------
-# 2. Bidirectional Packet-to-Flow Aggregation Tests
+# 2. Grouping packets into flows
 # ---------------------------------------------------------------------------
 def test_flow_aggregator_bidirectional_window():
-    """Verify forward + reverse packets aggregate into one flow and compute all 15 features."""
+    """Packets going both ways in one conversation become one flow with all 15 features."""
     agg = FlowAggregator(window_seconds=2.0)
 
     # A tiny TCP conversation: client 192.168.1.10 opens a connection to web server 10.0.0.80.
     # PacketRecord arguments: timestamp, src_ip, dst_ip, src_port, dst_port, protocol, length.
-    # Forward SYN
+    # Client -> server: "can we talk?" (SYN)
     agg.add_packet(PacketRecord(1000.00, "192.168.1.10", "10.0.0.80", 51234, 80, 6, 60, syn=1))
-    # Reverse SYN-ACK (matched via reverse key)
+    # Server -> client: "yes" (SYN-ACK); it must join the same flow even though it goes the other way
     agg.add_packet(PacketRecord(1000.05, "10.0.0.80", "192.168.1.10", 80, 51234, 6, 60, syn=1, ack=1))
-    # Forward HTTP GET (PSH+ACK)
+    # Client -> server: asks for a web page (HTTP GET)
     agg.add_packet(PacketRecord(1000.10, "192.168.1.10", "10.0.0.80", 51234, 80, 6, 480, ack=1, psh=1))
 
-    # The flow started at t=1000.0 with a 2 s window, so it is still open at t=1001.0
+    # The flow started at t=1000.0 and lasts at most 2 s, so at t=1001.0 it is still open
     assert agg.flush_expired(now=1001.0) == []
 
-    # Window expires at t=1002.5
+    # At t=1002.5 the 2 s are over, so the flow is finished
     flows = agg.flush_expired(now=1002.5)
     assert len(flows) == 1
     flow = flows[0]
@@ -123,15 +128,15 @@ def test_flow_aggregator_bidirectional_window():
     assert flow["syn_flag_count"] == 2.0
     assert flow["ack_flag_count"] == 2.0
     assert flow["psh_flag_count"] == 1.0
-    assert pytest.approx(flow["flow_duration"], rel=1e-3) == 100_000.0  # 0.10s in microseconds
-    assert pytest.approx(flow["packet_iat_mean"], rel=1e-3) == 50_000.0  # 0.05s mean IAT
+    assert pytest.approx(flow["flow_duration"], rel=1e-3) == 100_000.0  # 0.10 s, written in microseconds
+    assert pytest.approx(flow["packet_iat_mean"], rel=1e-3) == 50_000.0  # on average 0.05 s between packets
 
 
 # ---------------------------------------------------------------------------
-# 3. Scapy Packet Conversion & PCAP Extraction Tests
+# 3. Reading packets and .pcap files
 # ---------------------------------------------------------------------------
 def test_scapy_packet_parsing_and_pcap_replay(tmp_path: Path):
-    """Craft real TCP/UDP IP packets with Scapy, write a .pcap, and extract flows."""
+    """Build real TCP and UDP packets with Scapy, save them to a .pcap file, and read the flows back."""
     # Skip (rather than fail) on machines where Scapy is not installed
     scapy_all = pytest.importorskip("scapy.all")
     IP = scapy_all.IP
@@ -167,7 +172,7 @@ def test_scapy_packet_parsing_and_pcap_replay(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
-# 4. Trained Hybrid SentinelDetector Inference Tests
+# 4. The trained detector
 # ---------------------------------------------------------------------------
 @pytest.mark.skipif(
     not (
@@ -179,7 +184,7 @@ def test_scapy_packet_parsing_and_pcap_replay(tmp_path: Path):
     reason="Trained model artifacts not found in models/",
 )
 def test_detector_real_inference_and_dry_run():
-    """Run trained SentinelDetector on held-out simulation flows without polluting alerts.csv."""
+    """The trained detector gets unseen test flows right, and a test run does not touch alerts.csv."""
     assert config.SIMULATION_DATA_PATH.exists()
     sim_df = pd.read_csv(config.SIMULATION_DATA_PATH)
     detector = SentinelDetector()
@@ -200,10 +205,10 @@ def test_detector_real_inference_and_dry_run():
         if res.predicted_class == row[config.LABEL_COLUMN]:
             correct += 1
 
-    # On held-out test flows, accuracy should comfortably exceed 90%
+    # On flows it never saw in training, well over 90% should be right
     assert (correct / len(sample_df)) >= 0.90
 
-    # Verify dry-run (log_alert=False) did not append to alerts.csv
+    # A test run (log_alert=False) must not have added anything to alerts.csv
     alerts_after = (
         len(config.ALERTS_CSV_PATH.read_text(encoding="utf-8").splitlines())
         if config.ALERTS_CSV_PATH.exists()
@@ -213,18 +218,18 @@ def test_detector_real_inference_and_dry_run():
 
 
 # ---------------------------------------------------------------------------
-# 5. CLI Entry Point Test
+# 5. Running main.py
 # ---------------------------------------------------------------------------
 def test_cli_no_args_exits_cleanly():
-    """Running main.py without flags displays quick-start banner and exits 0."""
+    """Running main.py with no options shows the help banner and finishes without an error."""
     assert cli_main([]) == 0
 
 
 # ---------------------------------------------------------------------------
-# 6. Port Ablation & Cross-Validation Experiment
+# 6. The "remove the port + test many times" experiment
 # ---------------------------------------------------------------------------
 def test_ablation_cv_runs_on_synthetic_data(tmp_path):
-    """The ablation experiment runs every feature set under k-fold CV and writes its reports."""
+    """The experiment runs for every feature list and writes its result files."""
     from experiment_ablation_cv import FEATURE_SETS, run_ablation_cv
 
     out_json = tmp_path / "ablation.json"
@@ -244,7 +249,7 @@ def test_ablation_cv_runs_on_synthetic_data(tmp_path):
         for name, fs in info["feature_sets"].items():
             assert len(fs["folds"]) == 2
             assert 0.0 <= fs["macro_f1"]["mean"] <= 1.0
-            # Removed features must not appear in the trained model
+            # Features we removed must really be gone from the trained model
             if name.startswith("no_port"):
                 assert "destination_port" not in fs["feature_importance"]
             if name == "no_port_no_protocol":
@@ -252,10 +257,10 @@ def test_ablation_cv_runs_on_synthetic_data(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 7. Leave-One-Attack-Out Zero-Day Experiment
+# 7. The "hide one attack type" experiment
 # ---------------------------------------------------------------------------
 def test_zero_day_experiment_runs_on_synthetic_data(tmp_path):
-    """Each attack is held out in turn; detection shares are consistent and reports are written."""
+    """Each attack type is hidden in turn; the numbers add up and the result files are written."""
     from experiment_zero_day import ATTACK_CLASSES, run_zero_day_experiment
 
     results = run_zero_day_experiment(
@@ -271,19 +276,19 @@ def test_zero_day_experiment_runs_on_synthetic_data(tmp_path):
     fs_result = results["feature_sets"]["all_features"]
     assert set(fs_result) == set(ATTACK_CLASSES)
     for attack, r in fs_result.items():
-        # Every unseen-attack flow is caught by RF, caught by the IF rule, or missed
+        # Each hidden-attack flow is caught by the Random Forest, caught by the Isolation Forest rule, or missed (adds up to 100%)
         total = r["rf_detect"]["mean"] + r["iso_detect"]["mean"] + r["missed"]["mean"]
         assert total == pytest.approx(1.0, abs=1e-9)
-        # A model trained without the attack can never predict that class
+        # A model that never saw the attack can never name it
         assert attack not in r["rf_predicted_as"]
         assert 0.0 <= r["benign_false_alarm"]["mean"] <= 1.0
 
 
 # ---------------------------------------------------------------------------
-# 8. Regression Tests for Fixed Bugs
+# 8. Checks for bugs we fixed (so they never come back)
 # ---------------------------------------------------------------------------
 def test_preprocessing_removes_models_built_on_old_scaler(tmp_path, monkeypatch):
-    """A new scaler makes old models invalid, so invalidate_trained_models deletes them."""
+    """After step 1 makes a new scaler, the old models no longer fit it, so they are deleted."""
     from data_preprocessing import invalidate_trained_models
 
     # Point every model path at a temporary folder so real models are never touched
@@ -299,7 +304,7 @@ def test_preprocessing_removes_models_built_on_old_scaler(tmp_path, monkeypatch)
 
 
 def test_cp1252_web_attack_label_is_read(tmp_path):
-    """The CICIDS2017 web-attack CSV contains byte 0x96 (not UTF-8); it must load and map to BruteForce."""
+    """The web-attack file has an odd dash character (byte 0x96); it must still load and count as BruteForce."""
     from data_preprocessing import read_raw_dataset_file
 
     header = (
@@ -307,7 +312,7 @@ def test_cp1252_web_attack_label_is_read(tmp_path):
         " Packet Length Mean, Packet Length Std,Flow Bytes/s, Flow Packets/s, SYN Flag Count,"
         " ACK Flag Count, RST Flag Count, FIN Flag Count, PSH Flag Count, Flow IAT Mean, Label\n"
     )
-    row = "80,5000,4,3,120.0,30.0,1000.0,10.0,1,3,0,1,1,800.0,Web Attack \u2013 Brute Force\n"  # en dash -> byte 0x96
+    row = "80,5000,4,3,120.0,30.0,1000.0,10.0,1,3,0,1,1,800.0,Web Attack \u2013 Brute Force\n"  # this dash is saved as byte 0x96
     path = tmp_path / "Thursday-WebAttacks.csv"
     path.write_bytes((header + row).encode("cp1252"))
 
@@ -316,7 +321,7 @@ def test_cp1252_web_attack_label_is_read(tmp_path):
 
 
 def test_synthetic_file_does_not_count_as_real_data(tmp_path):
-    """Experiment reports must not call synthetic results CICIDS2017 results."""
+    """Reports from made-up test data must not claim to be real CICIDS2017 results."""
     from data_preprocessing import has_external_datasets
 
     (tmp_path / config.SYNTHETIC_DATASET_PATH.name).write_text("x")
@@ -326,7 +331,7 @@ def test_synthetic_file_does_not_count_as_real_data(tmp_path):
 
 
 def test_zero_day_skips_attack_classes_missing_from_data(tmp_path):
-    """With no BruteForce flows in the data, the zero-day test runs on the other attacks instead of crashing."""
+    """If the data has no BruteForce flows, the "hide one attack" test uses the other attacks instead of crashing."""
     from data_preprocessing import generate_synthetic_dataset
     from experiment_zero_day import run_zero_day_experiment
 
@@ -347,7 +352,7 @@ def test_zero_day_skips_attack_classes_missing_from_data(tmp_path):
 
 
 def test_flow_handler_error_does_not_stop_capture():
-    """If processing one flow fails, the sniffer reports it and keeps delivering later flows."""
+    """If checking one flow fails, the live listener reports it and keeps going with the next flows."""
     from feature_extractor import LivePacketSniffer
 
     delivered = []
@@ -364,7 +369,7 @@ def test_flow_handler_error_does_not_stop_capture():
 
 
 def test_replay_csv_accepts_raw_cicids_headers_and_drops_bad_rows(tmp_path):
-    """--csv with a raw CICIDS2017 export must map its columns instead of scoring all-zero flows."""
+    """An original CICIDS2017 file given with --csv must have its columns matched (not read as all zeros)."""
     from realtime_detector import load_replay_csv
 
     raw = pd.DataFrame(
@@ -394,7 +399,7 @@ def test_replay_csv_accepts_raw_cicids_headers_and_drops_bad_rows(tmp_path):
     assert flows.loc[0, "destination_port"] == 80.0
     assert flows.loc[0, "total_fwd_packets"] == 10.0
 
-    # Real captured traffic has no labels: an unlabelled raw export must replay too
+    # Real captured traffic has no answers, so a file without labels must replay too
     unlabelled = tmp_path / "unlabelled.csv"
     raw.drop(columns=[" Label"]).to_csv(unlabelled, index=False)
     flows_unlabelled = load_replay_csv(unlabelled)
@@ -412,14 +417,14 @@ def test_replay_csv_accepts_raw_cicids_headers_and_drops_bad_rows(tmp_path):
     [
         ("Friday.csv", True),
         ("data.parquet", True),
-        ("../../logs/alerts.csv", True),   # folders are stripped -> saved as data/raw/alerts.csv
-        ("..\\..\\evil.csv", True),        # Windows-style folders too
+        ("../../logs/alerts.csv", True),   # folder part removed -> saved as data/raw/alerts.csv
+        ("..\\..\\evil.csv", True),        # the same for Windows-style folder names
         ("notes.txt", False),
         ("..", False),
     ],
 )
 def test_upload_names_stay_inside_raw_dir(name, ok):
-    """Uploaded files are always saved directly in data/raw/, whatever name the browser sends."""
+    """Uploaded files always land in data/raw/, whatever file name the browser sends."""
     from data_preprocessing import safe_raw_upload_path
 
     if ok:
@@ -432,7 +437,7 @@ def test_upload_names_stay_inside_raw_dir(name, ok):
 
 @pytest.mark.parametrize("dash", ["–", "�", "-"])
 def test_web_attack_label_dash_variants(dash):
-    """However the dash was stored (en dash, U+FFFD after a lossy conversion, hyphen), the label maps."""
+    """However the dash in the label was saved (long dash, broken character, normal hyphen), the label still maps."""
     row = {
         " Destination Port": [80], " Flow Duration": [5000], " Total Fwd Packets": [4],
         " Total Backward Packets": [3], " Packet Length Mean": [120.0], " Packet Length Std": [30.0],

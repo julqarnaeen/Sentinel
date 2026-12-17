@@ -1,23 +1,25 @@
 """
-train_clustering.py — Stage 2A: Unsupervised Anomaly Clustering Engine
-======================================================================
-Role in Architecture:
-    Detects unusual traffic patterns and potential zero-day threats without
-    relying solely on known attack signatures.
+train_clustering.py — Step 2A: train the two models that learn without answers
+================================================================================
+What this file does:
+    Trains two "unsupervised" models. Unsupervised means they never see the
+    right answers (Benign, DDoS, ...); they only look at the numbers and find
+    patterns on their own. This lets them notice strange traffic even if it
+    does not match any attack we know.
 
-Two Complementary Unsupervised Models:
-    1. K-Means (k=4): Groups all scaled traffic flows into natural behavioral
-       clusters strictly without using labels during fitting. Afterwards, we
-       inspect each cluster's traffic breakdown (post-hoc profiling) to assign
-       each cluster a risk tier (LOW / MEDIUM / HIGH) for the real-time engine.
-    2. Isolation Forest: Trained specifically on the *Benign* traffic baseline
-       (novelty/anomaly detection mode) so volumetric floods, port sweeps, or
-       previously unseen zero-day traffic receive negative anomaly scores.
+The two models:
+    1. K-Means (4 groups): sorts all flows into 4 groups of similar behaviour,
+       without looking at the answers. Only afterwards do we check what kind of
+       traffic ended up in each group, and give each group a risk level
+       (LOW / MEDIUM / HIGH) that the detector shows next to each flow.
+    2. Isolation Forest: learns what *normal* traffic looks like, using normal
+       flows only. Anything very different from normal (a flood, a scan, or a
+       brand-new attack) gets a negative "strangeness" score.
 
-Outputs:
+What it saves:
     - models/kmeans.joblib, models/isolation_forest.joblib, models/cluster_profiles.json
-    - logs/pca_clusters.png (2D PCA visualization of clusters & anomalies)
-    - logs/clustering_metrics.json (Silhouette Score & anomaly detection rates)
+    - logs/pca_clusters.png (a 2D picture of the groups and the unusual flows)
+    - logs/clustering_metrics.json (the grouping score and how many attacks were flagged)
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from typing import Any, Dict, Tuple
 import joblib
 import matplotlib
 
-matplotlib.use("Agg")  # Non-interactive backend for headless / CLI execution
+matplotlib.use("Agg")  # save charts straight to files, without opening a window
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -47,7 +49,7 @@ console = Console()
 
 
 def _load_processed_data() -> Tuple[pd.DataFrame, pd.DataFrame]:
-    """Load the scaled train/test CSVs written by data_preprocessing.py (Stage 1)."""
+    """Load the train and test tables saved by data_preprocessing.py (step 1)."""
     if not config.TRAIN_DATA_PATH.exists() or not config.TEST_DATA_PATH.exists():
         raise FileNotFoundError(
             "Preprocessed datasets not found. Run `python main.py --preprocess` first."
@@ -61,13 +63,13 @@ def _profile_clusters(
     cluster_ids: np.ndarray,
     labels: pd.Series,
 ) -> Dict[str, Dict[str, Any]]:
-    """Compute post-hoc composition and risk tier for each K-Means cluster.
+    """Describe each K-Means group and give it a risk level.
 
-    K-Means never sees the labels while fitting. Only afterwards do we look at which
-    true classes ended up in each cluster ("post-hoc profiling") and give the cluster
-    a risk tier from its share of attack flows:
-        >= 70% attacks -> HIGH,  >= 30% -> MEDIUM,  otherwise LOW.
-    The real-time detector shows this tier next to each flow's cluster.
+    K-Means made the groups without seeing the answers. Now, afterwards, we look
+    at which kinds of traffic ended up in each group, and give the group a risk
+    level based on how much of it is attack traffic:
+        70% or more attacks -> HIGH,  30% or more -> MEDIUM,  otherwise LOW.
+    The detector shows this level next to each flow's group.
     """
     profiles: Dict[str, Dict[str, Any]] = {}
     for cid in sorted(np.unique(cluster_ids)):
@@ -75,7 +77,7 @@ def _profile_clusters(
         subset_labels = labels[mask]
         total = int(mask.sum())
         counts = subset_labels.value_counts().to_dict()
-        dominant_label = str(subset_labels.mode().iloc[0]) if total > 0 else "Unknown"  # most common class
+        dominant_label = str(subset_labels.mode().iloc[0]) if total > 0 else "Unknown"  # the most common kind of traffic in this group
         benign_count = int(counts.get("Benign", 0))
         attack_ratio = 1.0 - (benign_count / total) if total > 0 else 0.0
 
@@ -105,20 +107,20 @@ def _plot_pca_clusters(
     iso_preds: np.ndarray,
     sil_score: float,
 ) -> None:
-    """Generate a 2-panel 2D PCA visualization of K-Means clusters and Isolation Forest anomalies.
+    """Draw two side-by-side pictures: the K-Means groups, and the unusual flows.
 
-    The flows have 15 dimensions, which cannot be drawn directly. PCA (Principal
-    Component Analysis) projects them onto the 2 directions with the most variance,
-    so the plot is only an approximation: clusters that overlap here may still be
-    separate in the full 15-D space. The axis labels show how much variance each
-    component keeps.
+    Each flow has 15 numbers, and we cannot draw 15 dimensions. PCA squeezes the 15
+    numbers down to 2, keeping as much of the differences between flows as it can,
+    so we can draw them on a flat chart. It is only an approximation: groups that
+    overlap in the picture may still be separate in the full data. The axis labels
+    show how much of the differences each axis keeps.
     """
     pca = PCA(n_components=2, random_state=config.RANDOM_STATE)
     X_pca = pca.fit_transform(X_test)
-    centroids_pca = pca.transform(kmeans_model.cluster_centers_)  # project the cluster centres too
+    centroids_pca = pca.transform(kmeans_model.cluster_centers_)  # squeeze the group centres to 2D as well
     var_ratio = pca.explained_variance_ratio_ * 100.0
 
-    # Subsample points for clean visual readability if test set is huge
+    # Draw a random sample of points if there are too many, so the chart stays readable
     max_plot_points = 3000
     if len(X_pca) > max_plot_points:
         rng = np.random.default_rng(config.RANDOM_STATE)
@@ -129,7 +131,7 @@ def _plot_pca_clusters(
     sns.set_theme(style="whitegrid")
     fig, axes = plt.subplots(1, 2, figsize=(15, 6), dpi=150)
 
-    # Panel 1: K-Means Clusters + Centroids
+    # Left picture: the K-Means groups and their centres
     palette = sns.color_palette("tab10", n_colors=config.KMEANS_N_CLUSTERS)
     for cid in range(config.KMEANS_N_CLUSTERS):
         mask = kmeans_preds[idx] == cid
@@ -161,7 +163,7 @@ def _plot_pca_clusters(
     axes[0].set_ylabel(f"PC2 ({var_ratio[1]:.1f}% variance)")
     axes[0].legend(frameon=True, fontsize=9)
 
-    # Panel 2: Isolation Forest Normal vs Anomaly
+    # Right picture: flows the Isolation Forest calls normal vs unusual
     normal_mask = iso_preds[idx] == 1
     anomaly_mask = iso_preds[idx] == -1
     axes[1].scatter(
@@ -181,7 +183,7 @@ def _plot_pca_clusters(
         marker="^",
         label=f"Anomaly ({int(anomaly_mask.sum())})",
     )
-    # Annotate actual attack percentage caught: recall = attack flows flagged / all attack flows
+    # Write on the chart what share of the attacks it flagged (flagged attacks / all attacks)
     is_actual_attack = (y_test.values != "Benign")
     attack_recall = (
         float(((iso_preds == -1) & is_actual_attack).sum()) / max(int(is_actual_attack.sum()), 1)
@@ -195,7 +197,7 @@ def _plot_pca_clusters(
     axes[1].set_ylabel(f"PC2 ({var_ratio[1]:.1f}% variance)")
     axes[1].legend(frameon=True, fontsize=9)
 
-    # Zoom axes to 1st–99th percentile (including centroids) so heavy-tail outliers don't compress clusters
+    # Zoom in so a few extreme points do not squash all the other points into a corner
     all_x = np.concatenate([X_pca[idx, 0], centroids_pca[:, 0]])
     all_y = np.concatenate([X_pca[idx, 1], centroids_pca[:, 1]])
     x_lo, x_hi = np.percentile(all_x, [1, 99])
@@ -213,11 +215,12 @@ def _plot_pca_clusters(
 
 
 def run_clustering_training() -> Dict[str, Any]:
-    """Train K-Means and Isolation Forest models, evaluate them, and save artifacts + PCA plots.
+    """Train K-Means and the Isolation Forest, check how well they did, and save them.
 
-    Returns a dictionary with the silhouette score, the Isolation Forest's attack
-    recall and benign false-positive rate, and the cluster profiles (also saved
-    as logs/clustering_metrics.json for the dashboard).
+    Returns a dictionary with: the grouping score, the share of attacks the
+    Isolation Forest flagged, the share of normal flows it wrongly flagged, and
+    the description of each group. The same is saved to logs/clustering_metrics.json
+    for the dashboard.
     """
     config.ensure_directories()
     console.rule("[bold magenta]Sentinels — Stage 2A: Unsupervised Clustering & Anomaly Detection[/bold magenta]")
@@ -228,9 +231,9 @@ def run_clustering_training() -> Dict[str, Any]:
     X_test = test_df[config.FEATURE_COLUMNS].values
     y_test = test_df[config.LABEL_COLUMN]
 
-    # 1. K-Means Clustering (100% unsupervised fit on scaled features).
-    # K-Means places k centres and assigns each flow to the nearest one (Euclidean
-    # distance), which is why the features must be scaled first.
+    # 1. K-Means: sort the flows into 4 groups, without using the answers.
+    # It places 4 centre points and puts each flow in the group of the nearest centre.
+    # "Nearest" is measured with all 15 numbers, which is why they must be on a similar scale.
     console.print(f"[cyan]Training K-Means (n_clusters={config.KMEANS_N_CLUSTERS})...[/cyan]")
     kmeans = KMeans(
         n_clusters=config.KMEANS_N_CLUSTERS,
@@ -240,8 +243,8 @@ def run_clustering_training() -> Dict[str, Any]:
     train_clusters = kmeans.fit_predict(X_train)
     test_clusters = kmeans.predict(X_test)
 
-    # Silhouette score (-1 to 1): how much closer each flow is to its own cluster than
-    # to the next nearest one. Higher = better separated clusters.
+    # Silhouette score (from -1 to 1): is each flow much closer to its own group than to
+    # the next group? Higher = the groups are more clearly separate.
     sil_sample = min(config.SILHOUETTE_SAMPLE_SIZE, len(X_test))
     sil_score = float(
         silhouette_score(
@@ -253,7 +256,7 @@ def run_clustering_training() -> Dict[str, Any]:
     )
     cluster_profiles = _profile_clusters(train_clusters, y_train)
 
-    # Display K-Means cluster profile table
+    # Print a table describing each group
     cluster_table = Table(
         title=f"K-Means Cluster Profiles (Silhouette Score: {sil_score:.4f})",
         show_header=True,
@@ -275,11 +278,11 @@ def run_clustering_training() -> Dict[str, Any]:
         )
     console.print(cluster_table)
 
-    # 2. Isolation Forest (trained on benign baseline to detect known & zero-day anomalies).
-    # It builds random trees that split the data at random points; unusual flows are
-    # isolated in few splits and get a low (negative) score. Training it on benign
-    # traffic only means "anomaly" = "unlike normal traffic". It falls back to all
-    # training flows if there are too few benign ones (< 50).
+    # 2. Isolation Forest: learn what normal traffic looks like.
+    # It keeps cutting the data at random places. A strange flow gets separated from
+    # the rest after only a few cuts, so it gets a low (negative) score. Because it only
+    # learns from normal flows, "strange" means "unlike normal traffic". If there are
+    # fewer than 50 normal flows, it learns from all flows instead.
     console.print("[cyan]Training Isolation Forest anomaly detector on normal traffic baseline...[/cyan]")
     benign_mask = (y_train == "Benign").values
     X_iso_train = X_train[benign_mask] if benign_mask.sum() >= 50 else X_train
@@ -291,10 +294,10 @@ def run_clustering_training() -> Dict[str, Any]:
         n_jobs=-1,
     )
     iso_forest.fit(X_iso_train)
-    iso_test_preds = iso_forest.predict(X_test)  # 1 = normal, -1 = anomaly
+    iso_test_preds = iso_forest.predict(X_test)  # 1 = normal, -1 = unusual
 
-    # Compute anomaly detection statistics on test set:
-    # false-positive rate = benign flows wrongly flagged; detection rate = attacks flagged
+    # Check it on the test data:
+    # false alarm rate = share of normal flows wrongly flagged; detection rate = share of attacks flagged
     is_benign_test = (y_test == "Benign").values
     is_attack_test = ~is_benign_test
     benign_fp_rate = float(((iso_test_preds == -1) & is_benign_test).sum()) / max(int(is_benign_test.sum()), 1)
@@ -313,7 +316,7 @@ def run_clustering_training() -> Dict[str, Any]:
         iso_table.add_row(cls, f"{cls_total:,}", f"{cls_flagged:,}", f"{rate:.1f}%")
     console.print(iso_table)
 
-    # Save models, cluster profile metadata, and 2D PCA plot
+    # Save the models, the group descriptions, and the picture
     joblib.dump(kmeans, config.KMEANS_MODEL_PATH)
     joblib.dump(iso_forest, config.ISOLATION_FOREST_PATH)
     with open(config.CLUSTER_PROFILES_PATH, "w", encoding="utf-8") as fh:

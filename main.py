@@ -1,24 +1,23 @@
 """
-main.py — Unified Command-Line Entry Point for Sentinels NIDS
-=============================================================
-Role in Architecture:
-    Orchestrates every stage of the Sentinels Machine Learning pipeline from a
-    single terminal command so the entire project is easy to run and present:
+main.py — The one command that runs everything
+================================================
+What this file does:
+    This is the file you run. You tell it which steps you want, and it
+    runs them in the right order:
 
-        python main.py --preprocess     # Stage 1: Clean, split & scale dataset
-        python main.py --train          # Stage 2: Train K-Means, Isolation Forest & RF
-        python main.py --detect-sim     # Stage 3: Safe lab replay (CSV or PCAP)
-        python main.py --detect-live    # Stage 3: Live network sniffing (Npcap/libpcap)
-        python main.py --all            # Run Stages 1 -> 2 -> 3 demo end-to-end
-        python main.py --ablation       # Experiment: port ablation + 5-fold CV
-        python main.py --zero-day       # Experiment: leave-one-attack-out zero-day test
+        python main.py --preprocess     # Step 1: clean the dataset, split it, put numbers on one scale
+        python main.py --train          # Step 2: train the three models
+        python main.py --detect-sim     # Step 3: replay saved traffic and look for attacks (safe)
+        python main.py --detect-live    # Step 3: watch real network traffic (needs admin rights)
+        python main.py --all            # do steps 1, 2 and 3 one after another
+        python main.py --ablation       # experiment: how much does the port number help?
+        python main.py --zero-day       # experiment: can it spot an attack it never saw?
 
 How it works:
-    `build_parser()` defines every command-line flag, and `main()` runs the
-    requested stages in pipeline order. Each stage lives in its own module and
-    reads/writes files on disk (data/processed/, models/, logs/), so stages
-    can also be run one at a time: `--train` simply loads what `--preprocess`
-    saved earlier.
+    `build_parser()` lists every option you can type, and `main()` runs the
+    steps you asked for. Each step saves its results to files (in data/processed/,
+    models/ and logs/), so you can also run one step at a time: `--train`
+    simply loads what `--preprocess` saved earlier.
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ from rich.console import Console
 from rich.panel import Panel
 
 import config
-# Each pipeline stage is exposed as one plain function by its module
+# Each step lives in its own file and is started by one function
 from data_preprocessing import run_preprocessing
 from experiment_ablation_cv import run_ablation_cv
 from experiment_zero_day import run_zero_day_experiment
@@ -39,15 +38,15 @@ from realtime_detector import run_live, run_simulation
 from train_classifier import run_classifier_training
 from train_clustering import run_clustering_training
 
-# Rich console used for coloured terminal output (banner and error messages)
+# Prints coloured text in the terminal (the welcome box and error messages)
 console = Console()
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Define all command-line flags, grouped by stage so `--help` stays readable.
+    """List every option the user can type, in groups so `--help` is easy to read.
 
-    Stage flags (e.g. --train) choose *what* to run; the option groups below
-    them only change *how* a stage runs (which data, which capture file, ...).
+    Step options (like --train) choose *what* to run. The other options only
+    change *how* a step runs (which data, which capture file, and so on).
     """
     parser = argparse.ArgumentParser(
         prog="sentinels",
@@ -57,7 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    # Pipeline stage flags: several can be combined, e.g. `--preprocess --train`
+    # Step options: you can use several at once, e.g. `--preprocess --train`
     stage_group = parser.add_argument_group("Pipeline Stages")
     stage_group.add_argument(
         "--preprocess",
@@ -111,7 +110,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Number of cross-validation folds for --ablation and --zero-day (default: 5).",
     )
 
-    # Preprocessing options: where the raw data comes from
+    # Options for step 1: where to find the original data
     prep_group = parser.add_argument_group("Preprocessing Options")
     prep_group.add_argument(
         "--raw-dir",
@@ -125,7 +124,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Force generating a fresh synthetic lab dataset even if raw CSVs exist.",
     )
 
-    # Detection options: input source and timing for the real-time engine
+    # Options for step 3: what traffic to check and how fast
     detect_group = parser.add_argument_group("Real-Time Detection Options")
     detect_group.add_argument(
         "--csv",
@@ -179,16 +178,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Parse the flags and run the requested stages in pipeline order.
+    """Read the options the user typed and run the chosen steps in order.
 
-    `argv` lets the tests call `main([...])` directly; when it is None,
-    argparse reads the real command line. Returns a process exit code:
-    0 on success, 1 when a stage fails with an expected error.
+    The tests pass their own options in `argv`; normally it is None and the
+    options are read from the command line. Returns 0 if everything worked,
+    or 1 if a step stopped with a known problem (like a missing file).
     """
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    # With no stage flag at all, show a short quick-start banner instead of doing nothing
+    # If no step was chosen, show a short help box instead of doing nothing
     any_action = any(
         [
             args.preprocess,
@@ -220,9 +219,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    # Stages run in this fixed order (preprocess -> train -> detect), so a
-    # combined command such as `--preprocess --train --detect-sim` always
-    # produces the files each later stage needs.
+    # Steps always run in the same order (clean -> train -> detect), so if you
+    # ask for several at once, each step finds the files the previous one made.
     try:
         if args.all or args.preprocess:
             run_preprocessing(raw_dir=args.raw_dir, force_synthetic=args.synthetic)
@@ -234,7 +232,7 @@ def main(argv: list[str] | None = None) -> int:
             run_classifier_training()
 
         if args.all or args.detect_sim:
-            # `--all` is a quick demo, so it replays only 30 flows unless --limit says otherwise
+            # `--all` is a quick demo, so it only replays 30 flows (unless --limit says otherwise)
             sim_limit = args.limit if args.limit is not None else (30 if args.all else None)
             run_simulation(
                 csv_path=args.csv,
@@ -244,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
                 no_live_ui=args.no_live_ui,
             )
 
-        # Experiments retrain their own models from data/raw/ and never touch models/
+        # The experiments train their own models and never change the saved ones in models/
         if args.ablation:
             run_ablation_cv(raw_dir=args.raw_dir, force_synthetic=args.synthetic, n_folds=args.folds)
 
@@ -259,8 +257,8 @@ def main(argv: list[str] | None = None) -> int:
                 no_live_ui=args.no_live_ui,
             )
 
-    # Expected problems (missing models or data, bad input, no capture rights)
-    # are shown as one readable line instead of a Python traceback.
+    # Known problems (missing models or data, a bad file, no permission to capture)
+    # are shown as one short message instead of a long Python error.
     except (FileNotFoundError, ValueError, RuntimeError, PermissionError) as exc:
         console.print(f"[bold red]Error:[/bold red] {exc}")
         return 1
@@ -269,5 +267,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    # Pass main()'s return value to the shell as the exit code
+    # Tell the terminal whether the run worked (0) or failed (1)
     sys.exit(main())

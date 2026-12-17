@@ -1,0 +1,56 @@
+{
+  "silhouette_score": 0.4862,
+  "isolation_forest_attack_recall": 0.1394,
+  "isolation_forest_benign_fpr": 0.0497,
+  "cluster_profiles": {
+    "0": {
+      "cluster_id": 0,
+      "size": 13210,
+      "dominant_label": "BruteForce",
+      "attack_ratio": 0.7488,
+      "risk_level": "HIGH",
+      "class_breakdown": {
+        "BruteForce": 5490,
+        "DDoS": 4379,
+        "Benign": 3319,
+        "PortScan": 22
+      }
+    },
+    "1": {
+      "cluster_id": 1,
+      "size": 12597,
+      "dominant_label": "PortScan",
+      "attack_ratio": 0.9492,
+      "risk_level": "HIGH",
+      "class_breakdown": {
+        "PortScan": 11952,
+        "Benign": 640,
+        "DDoS": 3,
+        "BruteForce": 2
+      }
+    },
+    "2": {
+      "cluster_id": 2,
+      "size": 16011,
+      "dominant_label": "DDoS",
+      "attack_ratio": 0.8255,
+      "risk_level": "HIGH",
+      "class_breakdown": {
+        "DDoS": 7618,
+        "BruteForce": 5573,
+        "Benign": 2794,
+        "PortScan": 26
+      }
+    },
+    "3": {
+      "cluster_id": 3,
+      "size": 5247,
+      "dominant_label": "Benign",
+      "attack_ratio": 0.0,
+      "risk_level": "LOW",
+      "class_breakdown": {
+        "Benign": 5247
+      }
+    }
+  }
+}

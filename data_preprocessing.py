@@ -1,22 +1,25 @@
 """
-data_preprocessing.py — Stage 1: Data Cleaning, Preparation & Scaling
-=====================================================================
-Role in Architecture:
-    Prepares labeled network flow data for both ML engines.
+data_preprocessing.py — Step 1: clean the data and get it ready for training
+============================================================================
+What this file does:
+    Turns the raw dataset into clean tables that the models can learn from.
 
-Pipeline Steps:
-    1. Discover raw CSVs in `data/raw/` (e.g., CICIDS2017 captures). If none are
-       present yet, generate a realistic CICIDS2017-formatted synthetic dataset
-       so the project can be trained and demonstrated safely in any lab.
-    2. Normalize messy column headers (CICIDS2017 includes leading spaces) and
-       map raw attack labels (e.g., FTP-Patator, SSH-Patator) into Sentinels'
-       4 unified classes: Benign, DDoS, PortScan, BruteForce.
-    3. Clean NaN, +/-Inf, and negative timing artifacts, then cap extreme class
-       imbalance so no single class dominates training.
-    4. Perform a stratified 80/20 train/test split and fit `StandardScaler` ONLY
-       on the training fold to prevent data leakage into the test evaluation.
-    5. Persist scaled train/test CSVs, the fitted scaler (`models/scaler.joblib`),
-       and an unscaled `simulation_traffic.csv` for realistic `--detect-sim` runs.
+The steps:
+    1. Look for dataset files in `data/raw/` (for example the CICIDS2017 files).
+       If there are none, make up a realistic practice dataset instead, so the
+       project can still be run and shown.
+    2. Tidy the column names (CICIDS2017 has stray spaces in them) and rename
+       the many attack names (like "FTP-Patator" or "SSH-Patator") into our
+       four answers: Benign, DDoS, PortScan, BruteForce.
+    3. Throw away broken rows (empty cells, "Infinity", negative times), and
+       limit very large classes so that no single class drowns out the others.
+    4. Split the data: 80% to train on, 20% kept aside for testing. Then put all
+       numbers on a similar scale. The scale is learned from the training part
+       ONLY, so nothing about the test data "leaks" into training (that would
+       make the test score look better than it really is).
+    5. Save the train and test tables, the fitted scaler (`models/scaler.joblib`),
+       and an unscaled copy of the test flows (`simulation_traffic.csv`) that
+       `--detect-sim` replays like live traffic.
 """
 
 from __future__ import annotations
@@ -39,36 +42,36 @@ console = Console()
 
 
 # ---------------------------------------------------------------------------
-# Synthetic Realistic Flow Dataset Generator (Safe Lab Fallback)
+# Practice dataset maker (used only when no real dataset is available)
 # ---------------------------------------------------------------------------
 def _generate_class_flows(
     label: str,
     n_samples: int,
     rng: np.random.Generator,
 ) -> pd.DataFrame:
-    """Generate realistic network flow feature distributions modeled after CICIDS2017.
+    """Make up realistic-looking flows for one class, imitating CICIDS2017.
 
-    Each class draws its features from hand-chosen probability distributions
-    (log-normal durations, Poisson flag counts, ...) that mimic how that traffic
-    type behaves. Rates such as bytes/s are then *derived* from the drawn packet
-    counts and durations, so the features stay physically consistent.
+    For each kind of traffic we pick random numbers from ranges that match how
+    that traffic usually behaves (for example: floods send many packets very
+    quickly). Rates like bytes per second are then calculated from the packet
+    counts and durations, so the numbers agree with each other.
 
-    Limitation: these distributions are simpler than real traffic. Models score
-    higher here than on CICIDS2017, and the zero-day test works far better on this
-    data than on real flows (see LAB_REPORT.md Section 4.6), so use it to check the
-    pipeline runs, not to report results.
+    Warning: made-up data is simpler than real traffic. Models score higher on
+    it than on CICIDS2017, and the zero-day test looks much better here than on
+    real data (see LAB_REPORT.md Section 4.6). Use it to check that the code
+    runs, not to report results.
     """
     if label == "Benign":
-        # Benign traffic: standard web/DNS/mail ports, balanced forward & backward
-        # packets, varied payload sizes, and normal TCP handshake/teardown flags.
+        # Normal traffic: common services (web, DNS, mail), packets flowing both
+        # ways, mixed packet sizes, and the usual "hello" and "goodbye" TCP flags.
         ports = rng.choice(
             [80, 443, 53, 22, 8080, 123, 587, 993, 3306],
             size=n_samples,
             p=[0.28, 0.36, 0.16, 0.04, 0.05, 0.03, 0.03, 0.03, 0.02],
         )
-        # UDP for DNS/NTP, TCP for most others
+        # DNS and time-sync (ports 53, 123) use UDP; everything else here uses TCP
         protocol = np.where(np.isin(ports, [53, 123]), 17, 6)
-        flow_duration = rng.lognormal(mean=11.5, sigma=2.0, size=n_samples)  # microseconds
+        flow_duration = rng.lognormal(mean=11.5, sigma=2.0, size=n_samples)  # in microseconds; mostly short, a few very long
         total_fwd_packets = np.clip(rng.lognormal(mean=2.0, sigma=1.0, size=n_samples), 1, 200).astype(int)
         total_bwd_packets = np.clip(
             total_fwd_packets * rng.uniform(0.6, 1.5, size=n_samples), 1, 220
@@ -90,8 +93,8 @@ def _generate_class_flows(
         packet_iat_mean = flow_duration / np.maximum(total_pkts - 1, 1)
 
     elif label == "DDoS":
-        # DDoS flood: targets web/DNS services with extreme forward packet volume,
-        # minimal backward replies, tiny inter-arrival times, and heavy SYN bursts.
+        # DDoS flood: huge numbers of packets sent to a web or DNS server, almost
+        # no replies, almost no gap between packets, and lots of "let's connect" (SYN) flags.
         ports = rng.choice([80, 443, 53, 8080], size=n_samples, p=[0.50, 0.30, 0.12, 0.08])
         protocol = np.where(ports == 53, rng.choice([17, 6], size=n_samples, p=[0.7, 0.3]), 6)
         flow_duration = rng.lognormal(mean=10.2, sigma=1.4, size=n_samples)
@@ -114,8 +117,8 @@ def _generate_class_flows(
         packet_iat_mean = np.clip(flow_duration / np.maximum(total_pkts * rng.uniform(2.0, 5.0, size=n_samples), 1), 1.0, 5e4)
 
     elif label == "PortScan":
-        # PortScan reconnaissance: probes many destination ports in milliseconds
-        # using tiny 1–3 packet flows characterized by SYN probes and RST replies.
+        # Port scan: knocks on many different ports very quickly, using tiny flows of
+        # 1 to 3 packets: a "let's connect" (SYN) and often a "go away" (RST) reply.
         common_scan_ports = rng.choice(
             [21, 22, 23, 25, 53, 80, 110, 139, 143, 443, 445, 1433, 3306, 3389, 8080],
             size=n_samples,
@@ -143,8 +146,8 @@ def _generate_class_flows(
         packet_iat_mean = flow_duration / np.maximum(total_pkts, 1)
 
     elif label == "BruteForce":
-        # BruteForce credential stuffing: sustained TCP sessions to SSH/FTP/RDP
-        # with repeated small login exchanges (high ACK + PSH flag counts).
+        # Password guessing: long connections to login services (SSH, FTP, remote
+        # desktop) with many small back-and-forth login messages.
         ports = rng.choice([22, 21, 3389, 23, 80], size=n_samples, p=[0.46, 0.32, 0.12, 0.06, 0.04])
         protocol = np.full(n_samples, 6, dtype=int)
         flow_duration = rng.lognormal(mean=14.6, sigma=0.95, size=n_samples)
@@ -189,8 +192,8 @@ def _generate_class_flows(
         }
     )
 
-    # Inject a little multiplicative measurement noise (normal, 4% standard deviation)
-    # so no two flows are exact copies; np.maximum keeps values non-negative.
+    # Wiggle every number by a few percent (about 4%) so no two flows are exact
+    # copies; np.maximum makes sure no number goes below zero.
     noise_cols = [
         "flow_duration",
         "packet_length_mean",
@@ -209,15 +212,15 @@ def generate_synthetic_dataset(
     output_path: Path = config.SYNTHETIC_DATASET_PATH,
     seed: int = config.RANDOM_STATE,
 ) -> pd.DataFrame:
-    """Generate and persist a realistic synthetic CICIDS2017-style flow dataset."""
+    """Make the whole practice dataset (all four classes) and save it as a CSV file."""
     config.ensure_directories()
-    rng = np.random.default_rng(seed)  # seeded generator -> identical dataset on every run
+    rng = np.random.default_rng(seed)  # fixed seed, so the same dataset is made every time
     frames = [
         _generate_class_flows(label, count, rng)
         for label, count in config.SYNTHETIC_CLASS_COUNTS.items()
     ]
     df = pd.concat(frames, ignore_index=True)
-    # Shuffle so the classes are mixed rather than stored in blocks
+    # Shuffle the rows so the classes are mixed instead of sitting in blocks
     df = df.sample(frac=1.0, random_state=seed).reset_index(drop=True)
     df.to_csv(output_path, index=False)
     console.print(
@@ -227,33 +230,35 @@ def generate_synthetic_dataset(
 
 
 # ---------------------------------------------------------------------------
-# Raw CSV Discovery & Schema Normalization
+# Finding dataset files and tidying their columns
 # ---------------------------------------------------------------------------
 def _discover_raw_datasets(raw_dir: Path) -> List[Path]:
-    """Find CSV or Parquet files inside raw_dir (preferring real datasets over synthetic fallback)."""
+    """List the dataset files (CSV or Parquet) in raw_dir, preferring real data over practice data."""
     if not raw_dir.exists():
         return []
     all_files = sorted(
         list(raw_dir.glob("*.csv")) + list(raw_dir.glob("*.parquet"))
     )
-    # A previously generated synthetic file is only used when no real dataset is present
+    # The made-up practice file is only used when there is no real dataset
     external_files = [p for p in all_files if p.name != config.SYNTHETIC_DATASET_PATH.name]
     return external_files if external_files else all_files
 
 
 def has_external_datasets(raw_dir: Optional[Path] = None) -> bool:
-    """True when raw_dir holds a real dataset file, not just the generated synthetic one."""
+    """Return True if raw_dir has a real dataset file, not only the made-up practice file."""
     source_dir = raw_dir if raw_dir is not None else config.RAW_DATA_DIR
     return any(p.name != config.SYNTHETIC_DATASET_PATH.name for p in _discover_raw_datasets(source_dir))
 
 
 def read_raw_dataset_file(path: Path) -> pd.DataFrame:
-    """Read one raw CSV or Parquet dataset file.
+    """Read one dataset file (CSV or Parquet) into a table.
 
-    Most CICIDS2017 CSVs are plain UTF-8, but the Thursday web-attack file stores the
-    dash in "Web Attack – Brute Force" as the Windows-1252 byte 0x96, which is not
-    valid UTF-8. Such files are re-read as Latin-1, which decodes every byte; the
-    dash then becomes the character U+0096, the spelling config.RAW_LABEL_MAPPING expects.
+    Text files can be saved with different "encodings" (ways of storing letters).
+    Most CICIDS2017 files use the common one (UTF-8), but the Thursday web-attack
+    file stores the dash in "Web Attack – Brute Force" in an old Windows format,
+    and reading it the normal way fails. If that happens we read it again with a
+    format (Latin-1) that accepts every byte, and the dash then matches the
+    spelling listed in config.RAW_LABEL_MAPPING.
     """
     if path.suffix.lower() == ".parquet":
         return pd.read_parquet(path)
@@ -264,11 +269,12 @@ def read_raw_dataset_file(path: Path) -> pd.DataFrame:
 
 
 def safe_raw_upload_path(filename: str) -> Path:
-    """Return where an uploaded dataset file may be saved: always directly inside data/raw/.
+    """Decide where an uploaded file is saved: always straight inside data/raw/.
 
-    The name comes from the user's browser, so any folder part is stripped
-    ("../../x.csv" -> "x.csv"), and only .csv / .parquet names are accepted.
-    Raises ValueError for anything else.
+    The file name comes from the user's browser, so we cannot trust it. Any folder
+    part is removed ("../../x.csv" becomes "x.csv"), so the file cannot be written
+    somewhere else on the computer, and only .csv and .parquet files are accepted.
+    Anything else raises a ValueError.
     """
     name = Path(str(filename).replace("\\", "/")).name
     if not name or name in {".", ".."} or Path(name).suffix.lower() not in {".csv", ".parquet"}:
@@ -280,12 +286,12 @@ def safe_raw_upload_path(filename: str) -> Path:
 
 
 def invalidate_trained_models() -> List[Path]:
-    """Delete trained model files that were built on top of an older scaler.
+    """Delete saved models that were trained with an older scaler.
 
-    The K-Means, Isolation Forest and Random Forest models only make sense together
-    with the exact scaler they were trained on. When preprocessing fits a new scaler,
-    keeping the old models would make the detector silently give wrong answers, so
-    they are removed and must be retrained. Returns the files that were deleted.
+    The models only work with the exact scaler they were trained with. When
+    preprocessing makes a new scaler, the old models would quietly give wrong
+    answers, so we delete them and they must be trained again.
+    Returns the list of files that were deleted.
     """
     removed = []
     for path in (
@@ -301,15 +307,15 @@ def invalidate_trained_models() -> List[Path]:
 
 
 def _normalize_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
-    """Map raw CSV columns (CICIDS2017 or custom) into Sentinels' 15-feature canonical schema."""
-    # Step 1: rename columns. CICIDS2017 headers have leading spaces and mixed case
-    # (" Destination Port"), so each header is stripped and lower-cased before lookup.
+    """Turn a raw dataset table into our standard table: the 15 features plus the label."""
+    # Step 1: rename the columns. CICIDS2017 column names have extra spaces and mixed
+    # capitals (" Destination Port"), so we trim and lowercase them before looking them up.
     rename_map = {}
     for col in raw_df.columns:
         normalized_key = col.strip().lower()
         if normalized_key in config.COLUMN_ALIASES:
             canonical = config.COLUMN_ALIASES[normalized_key]
-            # Avoid overwriting if duplicate alias already mapped
+            # If two columns mean the same thing, keep the first one
             if canonical not in rename_map.values():
                 rename_map[col] = canonical
 
@@ -320,7 +326,8 @@ def _normalize_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
             f"Dataset is missing a '{config.LABEL_COLUMN}' column. Found columns: {list(raw_df.columns)[:10]}"
         )
 
-    # CICIDS2017 MachineLearningCVE CSVs omit 'Protocol'; infer TCP vs UDP cleanly when absent
+    # CICIDS2017 has no protocol column, so we work it out: a flow is UDP if it goes to a
+    # typical UDP port (DNS, time-sync, ...) and has no TCP flags; otherwise it is TCP.
     if "protocol" not in df.columns:
         udp_ports = {53, 67, 68, 69, 123, 161, 162, 500, 514, 1900, 5353}
         tcp_flag_cols = [c for c in ("syn_flag_count", "ack_flag_count", "rst_flag_count", "fin_flag_count", "psh_flag_count") if c in df.columns]
@@ -328,16 +335,15 @@ def _normalize_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
         is_udp_port = df["destination_port"].isin(udp_ports) if "destination_port" in df.columns else pd.Series(False, index=df.index)
         df["protocol"] = np.where(is_udp_port & (~has_tcp_flags), 17.0, 6.0)
 
-    # Step 2: every one of the 15 model features must now be present
+    # Step 2: check that all 15 features are now there
     missing_features = [c for c in config.FEATURE_COLUMNS if c not in df.columns]
     if missing_features:
         raise ValueError(f"Dataset is missing required feature columns: {missing_features}")
 
-    # Step 3: map raw labels (e.g. "SSH-Patator") to the 4 classes; labels that are not
-    # in RAW_LABEL_MAPPING become NaN and those rows are dropped.
-    # The dash in "Web Attack – Brute Force" arrives differently depending on how the
-    # file was saved or converted: Windows-1252 byte 0x96 (read as U+0096), a real
-    # en/em dash, or the replacement character U+FFFD. All become a plain hyphen.
+    # Step 3: rename attack names (like "SSH-Patator") to our 4 answers. Names we do
+    # not know become empty, and those rows are thrown away.
+    # The dash in "Web Attack – Brute Force" can arrive as several different
+    # characters, depending on how the file was saved. We turn them all into a plain "-".
     df[config.LABEL_COLUMN] = (
         df[config.LABEL_COLUMN]
         .astype(str)
@@ -348,17 +354,17 @@ def _normalize_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
     )
     df = df.dropna(subset=[config.LABEL_COLUMN])
 
-    # Step 4: keep only the 15 features + label (CICIDS2017 has ~79 columns)
+    # Step 4: keep only the 15 features and the label (CICIDS2017 has about 79 columns)
     df = df[config.FEATURE_COLUMNS + [config.LABEL_COLUMN]].copy()
 
-    # Step 5: force numeric types and drop rows with NaN or +/-Inf. CICIDS2017 contains
-    # "Infinity" in Flow Bytes/s when a flow's duration is 0 (division by zero).
+    # Step 5: make sure every value is a number, and drop rows with empty cells or
+    # "Infinity". CICIDS2017 writes "Infinity" for bytes/second when a flow lasted 0 seconds.
     for col in config.FEATURE_COLUMNS:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
     df = df.replace([np.inf, -np.inf], np.nan).dropna()
 
-    # Clip negative timing/size artifacts sometimes seen in CICIDS2017 captures
+    # A few CICIDS2017 rows have negative times or sizes, which is impossible; set them to 0
     non_negative_cols = [
         "destination_port",
         "protocol",
@@ -383,12 +389,12 @@ def _normalize_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _balance_classes(df: pd.DataFrame, max_per_class: int, seed: int) -> pd.DataFrame:
-    """Cap overly large classes so training remains balanced and responsive.
+    """Keep at most `max_per_class` flows of each class, so the classes are roughly equal.
 
-    Classes larger than `max_per_class` are randomly down-sampled; smaller classes
-    are kept whole (no oversampling). Balanced data stops the classifier from simply
-    favouring the majority class, but note that real networks are mostly benign,
-    so accuracy on balanced data is not the same as accuracy in deployment.
+    Bigger classes are cut down by picking flows at random; smaller classes are kept
+    as they are (nothing is copied to make them bigger). Equal classes stop the model
+    from just guessing the most common answer. Note: a real network is mostly normal
+    traffic, so a score on equal classes is not the same as a score on a real network.
     """
     balanced_parts = []
     for label, group in df.groupby(config.LABEL_COLUMN):
@@ -403,11 +409,11 @@ def _balance_classes(df: pd.DataFrame, max_per_class: int, seed: int) -> pd.Data
 
 
 def _attach_simulation_metadata(raw_test_df: pd.DataFrame, seed: int) -> pd.DataFrame:
-    """Attach realistic source/destination IPs so --detect-sim mirrors live network telemetry.
+    """Add made-up sender and receiver addresses so the replay looks like real traffic.
 
-    The flow datasets used here contain no IP addresses, so the replay invents them
-    purely for display: benign flows come from internal 192.168.1.x hosts, attacks
-    from a small pool of external addresses. The models never see these IPs.
+    The dataset has no IP addresses, so we invent them, only for display: normal flows
+    come from inside the network (192.168.1.x), attacks come from a few outside
+    addresses. The models never see these addresses.
     """
     rng = np.random.default_rng(seed + 101)
     n = len(raw_test_df)
@@ -441,17 +447,17 @@ def _attach_simulation_metadata(raw_test_df: pd.DataFrame, seed: int) -> pd.Data
 
 
 # ---------------------------------------------------------------------------
-# Main Preprocessing Pipeline
+# The main cleaning step
 # ---------------------------------------------------------------------------
 def run_preprocessing(
     raw_dir: Optional[Path] = None,
     force_synthetic: bool = False,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, StandardScaler]:
-    """Execute full preprocessing: load -> clean -> balance -> split -> scale -> save.
+    """Run the whole of step 1: load -> clean -> balance -> split -> scale -> save.
 
-    Returns the scaled train and test DataFrames and the fitted scaler. The same
-    results are also written to data/processed/ and models/scaler.joblib so the
-    training stages can run later as separate commands.
+    Returns the scaled train and test tables and the fitted scaler. They are also
+    saved to data/processed/ and models/scaler.joblib, so training can be run
+    later as a separate command.
     """
     config.ensure_directories()
     source_dir = raw_dir if raw_dir is not None else config.RAW_DATA_DIR
@@ -483,7 +489,7 @@ def run_preprocessing(
         seed=config.RANDOM_STATE,
     )
 
-    # Display class distribution table
+    # Print a table showing how many flows each class has
     dist_table = Table(title="Cleaned & Balanced Dataset Distribution", show_header=True)
     dist_table.add_column("Traffic Class", style="bold cyan")
     dist_table.add_column("Sample Count", justify="right")
@@ -496,8 +502,8 @@ def run_preprocessing(
     dist_table.add_row("[bold]Total[/bold]", f"[bold]{total_rows:,}[/bold]", "[bold]100.0%[/bold]")
     console.print(dist_table)
 
-    # Stratified train/test split: `stratify=y` keeps the same class proportions in
-    # both parts, so every class is represented in the test set.
+    # Split into train (80%) and test (20%). `stratify=y` keeps the same mix of
+    # classes in both parts, so every class appears in the test set.
     X = balanced_df[config.FEATURE_COLUMNS]
     y = balanced_df[config.LABEL_COLUMN]
 
@@ -509,16 +515,17 @@ def run_preprocessing(
         stratify=y,
     )
 
-    # Save unscaled test flows for realistic real-time simulation replay (--detect-sim)
+    # Save the test flows with their original numbers, so --detect-sim can replay them
     sim_raw_df = X_test_raw.copy()
     sim_raw_df[config.LABEL_COLUMN] = y_test.values
     sim_df = _attach_simulation_metadata(sim_raw_df.reset_index(drop=True), seed=config.RANDOM_STATE)
     sim_df.to_csv(config.SIMULATION_DATA_PATH, index=False)
 
-    # Fit log1p + StandardScaler strictly on training data to avoid data leakage.
-    # Heavy-tailed network metrics (Flow Bytes/s, Flow Duration, IAT) span 8+ orders of
-    # magnitude in CICIDS2017; log1p compression prevents single extreme outliers from
-    # dominating Euclidean distances in K-Means and Isolation Forest.
+    # Put all numbers on a similar scale, learned from the training data only.
+    # Some features range from 0 to hundreds of millions (bytes per second, duration).
+    # Without help, one huge value would push everything else aside. So first we take
+    # log(1 + x), which shrinks big numbers (1,000,000 becomes about 14), then
+    # StandardScaler shifts each feature so it averages 0 with a spread of 1.
     scaler = Pipeline(
         steps=[
             ("log1p", FunctionTransformer(np.log1p, feature_names_out="one-to-one")),
@@ -540,11 +547,11 @@ def run_preprocessing(
     test_df = X_test_scaled.copy()
     test_df[config.LABEL_COLUMN] = y_test.values
 
-    # Persist artifacts so the training stages and the detector can load them later
+    # Save everything so training and detection can load it later
     train_df.to_csv(config.TRAIN_DATA_PATH, index=False)
     test_df.to_csv(config.TEST_DATA_PATH, index=False)
     joblib.dump(scaler, config.SCALER_PATH)
-    # The old models were trained with the previous scaler, so they are no longer valid
+    # Models trained with the old scaler no longer match, so delete them
     stale_models = invalidate_trained_models()
 
     console.print(f"[green]Saved scaled train set:[/green] {config.TRAIN_DATA_PATH} ({len(train_df):,} rows)")
