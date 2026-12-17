@@ -11,7 +11,7 @@
       "no_port_no_protocol": "Without destination_port and protocol (protocol is inferred from the port)",
       "port_only": "Only destination_port and protocol (how far the port alone gets)"
     },
-    "runtime_seconds": 66.4
+    "runtime_seconds": 47.0
   },
   "variants": {
     "original": {
