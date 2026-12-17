@@ -145,17 +145,17 @@ Sentinel/
 └── .streamlit/config.toml      # Dashboard colour theme
 ```
 
-### What is in each folder (and why some look empty on GitHub)
+### What is in each folder (and why some are missing on GitHub)
 
 | Folder | What it holds | On GitHub? |
 | :--- | :--- | :--- |
-| `data/raw/` | The CICIDS2017 dataset files you download (about 82 MB). | **No** — too big for git. Only an empty placeholder (`.gitkeep`) is kept. Download the files as shown in Section 2C. |
+| `data/raw/` | The CICIDS2017 dataset files you download (about 82 MB). | **No** — too big for git. The folder is created automatically; put the downloaded files in it (Section 2C). |
 | `data/processed/` | The cleaned train/test files made by `--preprocess` (about 19 MB). | **No** — they are rebuilt from `data/raw/` in a minute. |
-| `models/` | The trained scaler and models (`.joblib`) and `cluster_profiles.json` (about 8 MB). | **No** — they are rebuilt by `--train`, so the folder is empty on GitHub. Run Step 2 below to fill it. |
+| `models/` | The trained scaler and models (`.joblib`) and `cluster_profiles.json` (about 8 MB). | **No** — they are rebuilt by `--train`. Run Step 2 below to create them. |
 | `logs/` | The results: charts (`.png`), scores (`.json`) and experiment reports (`.md`). | **Yes** — so the numbers in the report can be checked without retraining. The alert logs (`alerts.csv`, `alerts.log`) are not kept, because they change on every run. |
 | `tests/` | The automatic checks (`pytest`). | Yes |
 
-An empty `models/` folder is normal: the models are not stored in git, you create them on your own computer with `python main.py --preprocess` and `python main.py --train`.
+`data/` and `models/` are not on GitHub: the program creates them the first time it runs. Build the models on your own computer with `python main.py --preprocess` and `python main.py --train`.
 
 ---
 
@@ -171,7 +171,7 @@ pip install -r requirements.txt
 ```
 
 ### Step 2: Preprocess & Train the ML Models
-*(Uses any CICIDS2017 `.csv` / `.parquet` files placed inside `data/raw/`. If `data/raw/` is empty, Sentinels automatically generates a realistic synthetic lab dataset so you can test immediately.)*
+*(Uses any CICIDS2017 `.csv` / `.parquet` files placed inside `data/raw/`. If `data/raw/` is empty or missing, Sentinels automatically generates a realistic synthetic lab dataset so you can test immediately.)*
 
 To reproduce the reported results, download these three files from the `machine_learning/` folder of the public Hugging Face mirror [bvsam/cic-ids-2017](https://huggingface.co/datasets/bvsam/cic-ids-2017/tree/main/machine_learning) (about 83 MB in total) into `data/raw/`:
 - `Friday-WorkingHours-Afternoon-DDos.pcap_ISCX.csv.parquet`
