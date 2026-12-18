@@ -183,8 +183,11 @@ def test_scapy_packet_parsing_and_pcap_replay(tmp_path: Path):
     ),
     reason="Trained model artifacts not found in models/",
 )
-def test_detector_real_inference_and_dry_run():
+def test_detector_real_inference_and_dry_run(tmp_path, monkeypatch):
     """The trained detector gets unseen test flows right, and a test run does not touch alerts.csv."""
+    # Use a temporary alert file, so the test never writes into the real logs/ folder
+    monkeypatch.setattr(config, "ALERTS_CSV_PATH", tmp_path / "alerts.csv")
+    monkeypatch.setattr(config, "ALERTS_LOG_PATH", tmp_path / "alerts.log")
     assert config.SIMULATION_DATA_PATH.exists()
     sim_df = pd.read_csv(config.SIMULATION_DATA_PATH)
     detector = SentinelDetector()
@@ -457,8 +460,10 @@ def test_web_attack_label_dash_variants(dash):
     not (config.SCALER_PATH.exists() and config.RF_CLASSIFIER_PATH.exists()),
     reason="Trained model artifacts not found in models/",
 )
-def test_dashboard_page_loads_without_errors():
+def test_dashboard_page_loads_without_errors(tmp_path, monkeypatch):
     """The web dashboard opens with no error on the page (Streamlit's own test tool)."""
+    monkeypatch.setattr(config, "ALERTS_CSV_PATH", tmp_path / "alerts.csv")
+    monkeypatch.setattr(config, "ALERTS_LOG_PATH", tmp_path / "alerts.log")
     from streamlit.testing.v1 import AppTest
 
     app = AppTest.from_file(str(SENTINEL_ROOT / "dashboard.py"), default_timeout=120).run()
@@ -510,7 +515,9 @@ def test_mixed_header_spellings_and_uppercase_extension(tmp_path):
 
 
 @pytest.mark.parametrize("bad", [["--detect-sim", "--limit", "0"], ["--detect-live", "--duration", "0"],
-                                 ["--ablation", "--folds", "1"], ["--detect-sim", "--csv", "a.csv", "--pcap", "b.pcap"]])
+                                 ["--ablation", "--folds", "1"], ["--detect-sim", "--csv", "a.csv", "--pcap", "b.pcap"],
+                                 ["--detect-sim", "--delay", "inf"], ["--detect-live", "--duration", "nan"],
+                                 ["--detect-live", "--window", "nan"]])
 def test_impossible_option_values_are_refused(bad):
     """Values that would make the program run forever or fail later are refused at the start."""
     with pytest.raises(SystemExit) as exc:
@@ -530,3 +537,96 @@ def test_empty_label_and_empty_alert_file(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "ALERTS_CSV_PATH", empty)
     SentinelDetector._ensure_alert_log_headers()
     assert empty.read_text().splitlines()[0] == ",".join(ALERT_CSV_HEADERS)
+
+
+def _cicids_rows(labels):
+    """A tiny table in the original CICIDS2017 format, one row per label."""
+    n = len(labels)
+    return pd.DataFrame({
+        " Destination Port": [80] * n, " Flow Duration": [5000] * n, " Total Fwd Packets": [4] * n,
+        " Total Backward Packets": [3] * n, " Packet Length Mean": [120.0] * n,
+        " Packet Length Std": [30.0] * n, "Flow Bytes/s": [1000.0] * n, " Flow Packets/s": [10.0] * n,
+        " Flow IAT Mean": [1.0] * n, " SYN Flag Count": [1] * n, " ACK Flag Count": [3] * n,
+        " RST Flag Count": [0] * n, " FIN Flag Count": [1] * n, " PSH Flag Count": [1] * n,
+        " Label": labels,
+    })
+
+
+def test_replay_keeps_attacks_the_models_never_saw(tmp_path):
+    """Replaying a labelled file keeps flows like "Bot" (unknown attacks) instead of dropping them."""
+    from sentinels.realtime_detector import load_replay_csv
+
+    path = tmp_path / "mixed.csv"
+    _cicids_rows(["BENIGN", "Bot", "Heartbleed", "SSH-Patator"]).to_csv(path, index=False)
+    flows = load_replay_csv(path)
+    assert flows[config.LABEL_COLUMN].tolist() == ["Benign", "Bot", "Heartbleed", "BruteForce"]
+
+
+def test_empty_file_is_skipped_and_two_label_columns_work(tmp_path):
+    """An empty file in the folder is skipped, and a file with two label columns still loads."""
+    from sentinels.data_preprocessing import _discover_raw_datasets, load_clean_raw_files
+
+    _cicids_rows(["BENIGN", "DDoS"]).to_csv(tmp_path / "a.csv", index=False)
+    (tmp_path / "b.csv").write_text("")
+    two_labels = _cicids_rows(["DDoS", "DDoS"]).rename(columns={" Label": "attack_cat"})
+    two_labels["label"] = [1, 1]
+    two_labels.to_csv(tmp_path / "c.csv", index=False)
+
+    df = load_clean_raw_files(_discover_raw_datasets(tmp_path))
+    assert sorted(df[config.LABEL_COLUMN].tolist()) == ["Benign", "DDoS", "DDoS", "DDoS"]
+
+
+def test_tiny_dataset_gives_a_clear_message(tmp_path, monkeypatch):
+    """Too few flows to split gives a clear RuntimeError, not a confusing scikit-learn error."""
+    from sentinels import data_preprocessing
+
+    for name in ("SCALER_PATH", "TRAIN_DATA_PATH", "TEST_DATA_PATH", "SIMULATION_DATA_PATH",
+                 "KMEANS_MODEL_PATH", "ISOLATION_FOREST_PATH", "RF_CLASSIFIER_PATH", "CLUSTER_PROFILES_PATH"):
+        monkeypatch.setattr(config, name, tmp_path / Path(getattr(config, name)).name)
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    _cicids_rows(["BENIGN", "BENIGN", "PortScan", "PortScan"]).to_csv(raw / "tiny.csv", index=False)
+    with pytest.raises(RuntimeError, match="Too few flows"):
+        data_preprocessing.run_preprocessing(raw_dir=raw)
+
+
+def test_fragments_icmpv6_and_out_of_order_packets(tmp_path):
+    """Later IP fragments are skipped, IPv6 ping counts as ICMP, and an early late-arriving packet
+    still counts towards the flow length."""
+    scapy = pytest.importorskip("scapy.all")
+    from scapy.layers.inet6 import ICMPv6EchoRequest, IPv6
+
+    pieces = scapy.fragment(scapy.IP(src="1.1.1.1", dst="2.2.2.2") / scapy.UDP(dport=9999) / (b"z" * 3000),
+                            fragsize=1000)
+    assert scapy_packet_to_record(pieces[0]) is not None
+    assert all(scapy_packet_to_record(p) is None for p in pieces[1:])
+
+    assert scapy_packet_to_record(IPv6() / ICMPv6EchoRequest()).protocol == config.PROTOCOL_MAP["ICMP"]
+
+    packets = []
+    for t in (10.0, 9.0, 10.5):
+        pkt = scapy.IP(src="1.1.1.1", dst="2.2.2.2") / scapy.UDP(sport=1234, dport=53) / b"x"
+        pkt.time = t
+        packets.append(pkt)
+    pcap = tmp_path / "order.pcap"
+    scapy.wrpcap(str(pcap), packets)
+    flows = extract_flows_from_pcap(pcap)
+    assert len(flows) == 1 and flows[0]["flow_duration"] == pytest.approx(1.5e6)
+
+
+def test_replay_refuses_header_only_file_and_impossible_ports(tmp_path):
+    """A CSV with only column names gives a clear error, and impossible port/protocol rows are skipped."""
+    from sentinels.realtime_detector import load_replay_csv
+
+    rows = pd.DataFrame([{col: 1.0 for col in config.FEATURE_COLUMNS} for _ in range(3)])
+    rows["destination_port"] = [80, 70000, 443]
+    rows["protocol"] = [6, 6, 6.7]
+    path = tmp_path / "ports.csv"
+    rows.to_csv(path, index=False)
+    flows = load_replay_csv(path)
+    assert flows["destination_port"].tolist() == [80]
+
+    header_only = tmp_path / "header.csv"
+    rows.head(0).to_csv(header_only, index=False)
+    with pytest.raises(ValueError, match="no usable flows"):
+        load_replay_csv(header_only)

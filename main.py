@@ -23,6 +23,7 @@ How it works:
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
@@ -193,12 +194,13 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--folds must be 2 or more")
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be 1 or more")
-    if args.delay < 0:
-        parser.error("--delay cannot be negative")
-    if args.duration is not None and args.duration <= 0:
-        parser.error("--duration must be more than 0 seconds")
-    if args.window <= 0:
-        parser.error("--window must be more than 0 seconds")
+    # (math.isfinite also refuses "inf" and "nan", which float() accepts)
+    if not math.isfinite(args.delay) or args.delay < 0:
+        parser.error("--delay must be a normal number, 0 or more")
+    if args.duration is not None and (not math.isfinite(args.duration) or args.duration <= 0):
+        parser.error("--duration must be a normal number above 0 seconds")
+    if not math.isfinite(args.window) or args.window <= 0:
+        parser.error("--window must be a normal number above 0 seconds")
     if args.csv is not None and args.pcap is not None:
         parser.error("use either --csv or --pcap, not both")
 
@@ -255,6 +257,7 @@ def main(argv: list[str] | None = None) -> int:
                 delay=args.delay,
                 limit=sim_limit,
                 no_live_ui=args.no_live_ui,
+                window_seconds=args.window,
             )
 
         # The experiments train their own models and never change the saved ones in models/
