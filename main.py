@@ -32,8 +32,8 @@ from rich.panel import Panel
 from sentinels import config
 # Each step lives in its own file and is started by one function
 from sentinels.data_preprocessing import run_preprocessing
-from experiments.ablation_cv import run_ablation_cv
-from experiments.zero_day import run_zero_day_experiment
+from sentinels.ablation_cv import run_ablation_cv
+from sentinels.zero_day import run_zero_day_experiment
 from sentinels.realtime_detector import run_live, run_simulation
 from sentinels.train_classifier import run_classifier_training
 from sentinels.train_clustering import run_clustering_training
