@@ -185,6 +185,17 @@ RAW_LABEL_MAPPING: Dict[str, str] = {
     "brute force": "BruteForce",
     "web attack - brute force": "BruteForce",
     "web attack \x96 brute force": "BruteForce",
+    # The same attacks as spelled in the newer CSE-CIC-IDS2018 dataset
+    "ddos attacks-loic-http": "DDoS",
+    "ddos attack-hoic": "DDoS",
+    "ddos attack-loic-udp": "DDoS",
+    "dos attacks-hulk": "DDoS",
+    "dos attacks-goldeneye": "DDoS",
+    "dos attacks-slowloris": "DDoS",
+    "dos attacks-slowhttptest": "DDoS",
+    "ftp-bruteforce": "BruteForce",
+    "ssh-bruteforce": "BruteForce",
+    "brute force -web": "BruteForce",
 }
 
 # ---------------------------------------------------------------------------

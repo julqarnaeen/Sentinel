@@ -20,9 +20,12 @@ What this file does:
     Every setup is run on two versions of the data:
       - "original": the same cleaned and balanced data the main program uses
         (so the numbers can be compared with the lab report);
-      - "deduplicated": exact copies of the same flow removed first. The dataset
-        has many identical rows; a copy can land in both the training and the
-        test part, which makes the test look easier than it really is.
+      - "deduplicated": exact copies of the same flow removed first (same values in
+        all 15 features). The dataset has many identical rows; a copy can land in
+        both the training and the test part, which makes the test look easier than
+        it really is. Note: once the port is removed, some rows become identical
+        again on the remaining features. Removing those too was checked and gives
+        slightly HIGHER scores (99.69% without port and protocol), so the result holds.
 
     The scaling step is learned again for each part, from that part's training
     rows only, so nothing about the test rows sneaks into training.
@@ -67,9 +70,10 @@ from sentinels.data_preprocessing import (
     _balance_classes,
     _discover_raw_datasets,
     _normalize_dataframe,
+    check_raw_dir,
     generate_synthetic_dataset,
     has_external_datasets,
-    read_raw_dataset_file,
+    load_clean_raw_files,
 )
 
 console = Console()
@@ -106,18 +110,13 @@ FEATURE_SETS: Dict[str, Dict[str, object]] = {
 # ---------------------------------------------------------------------------
 def load_clean_dataset(raw_dir: Optional[Path] = None, force_synthetic: bool = False) -> pd.DataFrame:
     """Load and clean the raw data the same way step 1 does (before evening out the classes)."""
+    check_raw_dir(raw_dir)
     source_dir = raw_dir if raw_dir is not None else config.RAW_DATA_DIR
     dataset_files = [] if force_synthetic else _discover_raw_datasets(source_dir)
     if not dataset_files:
-        console.print("[yellow]No CICIDS2017 files in data/raw/ — using the synthetic dataset.[/yellow]")
-        raw_df = generate_synthetic_dataset()
-    else:
-        frames = []
-        for path in dataset_files:
-            console.print(f"  • Reading [bold]{path.name}[/bold]...")
-            frames.append(read_raw_dataset_file(path))
-        raw_df = pd.concat(frames, ignore_index=True)
-    return _normalize_dataframe(raw_df)
+        console.print(f"[yellow]No CICIDS2017 files in {source_dir} (or --synthetic given) — using the synthetic dataset.[/yellow]")
+        return _normalize_dataframe(generate_synthetic_dataset())
+    return load_clean_raw_files(dataset_files)
 
 
 def build_dataset_variants(clean_df: pd.DataFrame, seed: int) -> Dict[str, pd.DataFrame]:
