@@ -230,7 +230,7 @@ def test_cli_no_args_exits_cleanly():
 # ---------------------------------------------------------------------------
 def test_ablation_cv_runs_on_synthetic_data(tmp_path):
     """The experiment runs for every feature list and writes its result files."""
-    from experiments.ablation_cv import FEATURE_SETS, run_ablation_cv
+    from sentinels.ablation_cv import FEATURE_SETS, run_ablation_cv
 
     out_json = tmp_path / "ablation.json"
     out_md = tmp_path / "ablation.md"
@@ -261,7 +261,7 @@ def test_ablation_cv_runs_on_synthetic_data(tmp_path):
 # ---------------------------------------------------------------------------
 def test_zero_day_experiment_runs_on_synthetic_data(tmp_path):
     """Each attack type is hidden in turn; the numbers add up and the result files are written."""
-    from experiments.zero_day import ATTACK_CLASSES, run_zero_day_experiment
+    from sentinels.zero_day import ATTACK_CLASSES, run_zero_day_experiment
 
     results = run_zero_day_experiment(
         force_synthetic=True,
@@ -333,7 +333,7 @@ def test_synthetic_file_does_not_count_as_real_data(tmp_path):
 def test_zero_day_skips_attack_classes_missing_from_data(tmp_path):
     """If the data has no BruteForce flows, the "hide one attack" test uses the other attacks instead of crashing."""
     from sentinels.data_preprocessing import generate_synthetic_dataset
-    from experiments.zero_day import run_zero_day_experiment
+    from sentinels.zero_day import run_zero_day_experiment
 
     raw_dir = tmp_path / "raw"
     raw_dir.mkdir()
