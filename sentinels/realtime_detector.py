@@ -80,6 +80,13 @@ ALERT_CSV_HEADERS = [
 ]
 
 
+def _text(value: Any) -> str:
+    """Turn a value into text for the logs; an empty cell (None or NaN) becomes ""."""
+    if value is None or (isinstance(value, float) and value != value):  # NaN is not equal to itself
+        return ""
+    return str(value)
+
+
 @dataclass
 class DetectionResult:
     """Everything the detector found out about one flow.
@@ -119,6 +126,11 @@ class SentinelDetector:
         self.kmeans = joblib.load(config.KMEANS_MODEL_PATH)
         self.iso_forest = joblib.load(config.ISOLATION_FOREST_PATH)
         self.rf_classifier = joblib.load(config.RF_CLASSIFIER_PATH)
+        # Training used every CPU core, but here we check ONE flow at a time. Starting
+        # many workers for a single flow is slower and can flood the screen with
+        # warnings, so prediction uses one core.
+        self.rf_classifier.n_jobs = 1
+        self.iso_forest.n_jobs = 1
 
         if config.CLUSTER_PROFILES_PATH.exists():
             with open(config.CLUSTER_PROFILES_PATH, "r", encoding="utf-8") as fh:
@@ -146,8 +158,9 @@ class SentinelDetector:
 
     @staticmethod
     def _ensure_alert_log_headers() -> None:
-        """Create logs/alerts.csv with its column names the first time the detector runs."""
-        if not config.ALERTS_CSV_PATH.exists():
+        """Create logs/alerts.csv with its column names if it is missing or empty."""
+        path = config.ALERTS_CSV_PATH
+        if not path.exists() or path.stat().st_size == 0:
             with open(config.ALERTS_CSV_PATH, "w", newline="", encoding="utf-8") as fh:
                 writer = csv.writer(fh)
                 writer.writerow(ALERT_CSV_HEADERS)
@@ -215,8 +228,8 @@ class SentinelDetector:
                 flow.get("timestamp")
                 or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
             ),
-            src_ip=str(flow.get("src_ip", "0.0.0.0")),
-            dst_ip=str(flow.get("dst_ip", "0.0.0.0")),
+            src_ip=_text(flow.get("src_ip")) or "0.0.0.0",
+            dst_ip=_text(flow.get("dst_ip")) or "0.0.0.0",
             destination_port=int(round(float(flow.get("destination_port", 0)))),
             protocol=proto_name,
             predicted_class=predicted_class,
@@ -227,7 +240,7 @@ class SentinelDetector:
             anomaly_score=anomaly_score,
             severity=severity,
             verdict=verdict,
-            ground_truth=str(flow.get(config.LABEL_COLUMN, "")),
+            ground_truth=_text(flow.get(config.LABEL_COLUMN)),
         )
 
         # Only suspicious flows are saved, so the log files stay small and useful

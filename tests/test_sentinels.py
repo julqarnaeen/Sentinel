@@ -516,3 +516,17 @@ def test_impossible_option_values_are_refused(bad):
     with pytest.raises(SystemExit) as exc:
         cli_main(bad)
     assert exc.value.code == 2
+
+
+def test_empty_label_and_empty_alert_file(tmp_path, monkeypatch):
+    """A blank label is logged as empty text (not "nan"), and an empty alerts.csv gets its header."""
+    import math
+    from sentinels.realtime_detector import ALERT_CSV_HEADERS, _text
+
+    assert _text(math.nan) == "" and _text(None) == "" and _text("DDoS") == "DDoS"
+
+    empty = tmp_path / "alerts.csv"
+    empty.write_text("")
+    monkeypatch.setattr(config, "ALERTS_CSV_PATH", empty)
+    SentinelDetector._ensure_alert_log_headers()
+    assert empty.read_text().splitlines()[0] == ",".join(ALERT_CSV_HEADERS)
