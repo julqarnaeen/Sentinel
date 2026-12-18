@@ -87,7 +87,7 @@ PROTOCOL_NAME_MAP: Dict[int, str] = {
 # packet reader both produce them. Keep the order: the models expect the columns
 # in exactly this order.
 FEATURE_COLUMNS: List[str] = [
-    "destination_port",    # which service was contacted (80 = web, 22 = SSH, 21 = FTP); see LAB_REPORT 4.5
+    "destination_port",    # which service was contacted (80 = web, 22 = SSH, 21 = FTP)
     "protocol",            # 6 = TCP, 17 = UDP, 1 = ICMP (worked out from the port in CICIDS2017)
     "flow_duration",       # how long the conversation lasted, in microseconds
     "total_fwd_packets",   # packets sent by the computer that started the conversation
@@ -228,7 +228,7 @@ RF_MIN_SAMPLES_LEAF: int = 2   # every final answer in a tree must be backed by 
 HIGH_CONFIDENCE_THRESHOLD: float = 0.70
 # If the Random Forest says "normal" but the Isolation Forest score is below this
 # (more negative = stranger), raise a "possible new attack" (zero-day) alert.
-# LAB_REPORT 4.6 shows this catches few truly new attacks on real data.
+# The zero-day experiment shows this catches few truly new attacks on real data.
 ZERO_DAY_ANOMALY_SCORE_THRESHOLD: float = -0.02
 
 

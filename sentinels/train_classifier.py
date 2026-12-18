@@ -46,6 +46,14 @@ from sklearn.metrics import (
     recall_score,
 )
 
+# When this file is started directly (python sentinels/<name>.py), Python only looks
+# inside sentinels/, so add the project folder so that "from sentinels import ..." works.
+if __package__ in (None, ""):
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    _sys.path.insert(0, str(_Path(__file__).resolve().parent.parent))
+
 from sentinels import config
 
 console = Console()
@@ -111,7 +119,7 @@ def _plot_feature_importance(model: RandomForestClassifier) -> None:
     A feature's importance is how much its questions helped the trees separate the
     classes, added up over all trees (all importances add up to 1). A high value
     means the trees use it a lot; it does not prove that feature *causes* the attack
-    (see the port experiment in LAB_REPORT.md Section 4.5).
+    (see the port experiment in ablation_cv.py).
     """
     importances = model.feature_importances_
     order = np.argsort(importances)  # smallest first, so the most important bar ends up on top

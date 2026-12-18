@@ -47,6 +47,14 @@ from rich.live import Live
 from rich.panel import Panel
 from rich.table import Table
 
+# When this file is started directly (python sentinels/<name>.py), Python only looks
+# inside sentinels/, so add the project folder so that "from sentinels import ..." works.
+if __package__ in (None, ""):
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    _sys.path.insert(0, str(_Path(__file__).resolve().parent.parent))
+
 from sentinels import config
 from sentinels.data_preprocessing import _normalize_dataframe, read_raw_dataset_file
 from sentinels.feature_extractor import LivePacketSniffer, extract_flows_from_pcap
@@ -452,6 +460,10 @@ def run_simulation(
     else:
         source_csv = csv_path if csv_path is not None else config.SIMULATION_DATA_PATH
         if not source_csv.exists():
+            # Give the right advice: a wrong --csv path is a typo, while a missing default
+            # file means step 1 has not been run yet.
+            if csv_path is not None:
+                raise FileNotFoundError(f"CSV file not found: {source_csv}")
             raise FileNotFoundError(
                 f"Simulation dataset not found at {source_csv}. Run `python main.py --preprocess` first."
             )

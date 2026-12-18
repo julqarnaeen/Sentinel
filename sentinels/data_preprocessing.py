@@ -36,6 +36,14 @@ from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
 
+# When this file is started directly (python sentinels/<name>.py), Python only looks
+# inside sentinels/, so add the project folder so that "from sentinels import ..." works.
+if __package__ in (None, ""):
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    _sys.path.insert(0, str(_Path(__file__).resolve().parent.parent))
+
 from sentinels import config
 
 console = Console()
@@ -58,7 +66,7 @@ def _generate_class_flows(
 
     Warning: made-up data is simpler than real traffic. Models score higher on
     it than on CICIDS2017, and the zero-day test looks much better here than on
-    real data (see LAB_REPORT.md Section 4.6). Use it to check that the code
+    real data (see the zero-day experiment). Use it to check that the code
     runs, not to report results.
     """
     if label == "Benign":

@@ -28,7 +28,7 @@ What this file does:
 
 What it produces:
     - logs/zero_day_results.json
-    - logs/zero_day_report.md   (tables ready to paste into LAB_REPORT.md)
+    - logs/zero_day_report.md   (the result tables)
 
 Usage:
     python main.py --zero-day
@@ -52,6 +52,14 @@ from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
+
+# When this file is started directly (python sentinels/<name>.py), Python only looks
+# inside sentinels/, so add the project folder so that "from sentinels import ..." works.
+if __package__ in (None, ""):
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    _sys.path.insert(0, str(_Path(__file__).resolve().parent.parent))
 
 from sentinels import config
 from sentinels.data_preprocessing import _balance_classes, has_external_datasets

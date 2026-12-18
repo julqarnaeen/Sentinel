@@ -43,6 +43,14 @@ from sklearn.decomposition import PCA
 from sklearn.ensemble import IsolationForest
 from sklearn.metrics import silhouette_score
 
+# When this file is started directly (python sentinels/<name>.py), Python only looks
+# inside sentinels/, so add the project folder so that "from sentinels import ..." works.
+if __package__ in (None, ""):
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    _sys.path.insert(0, str(_Path(__file__).resolve().parent.parent))
+
 from sentinels import config
 
 console = Console()
