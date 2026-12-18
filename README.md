@@ -133,7 +133,7 @@ Sentinel/
 │   ├── ablation_cv.py          # Experiment: remove the port + 5-fold cross-validation
 │   └── zero_day.py             # Experiment: hide one attack type, see if it is still caught
 ├── tests/
-│   └── test_sentinels.py       # 22 automatic tests (pytest)
+│   └── test_sentinels.py       # 30 automatic tests (pytest)
 ├── data/
 │   ├── raw/                    # CICIDS2017 files (you download them)
 │   └── processed/              # Made by --preprocess
@@ -146,7 +146,7 @@ Sentinel/
 
 | Folder | What it holds | On GitHub? |
 | :--- | :--- | :--- |
-| `data/raw/` | The CICIDS2017 dataset files you download (about 82 MB). | **No** — too big for git. The folder is created automatically; put the downloaded files in it (Section 2C). |
+| `data/raw/` | The CICIDS2017 dataset files you download (about 83 MB). | **No** — too big for git. Create the folder (`mkdir -p data/raw`) and put the downloaded files in it (Section 2C). |
 | `data/processed/` | The cleaned train/test files made by `--preprocess` (about 19 MB). | **No** — they are rebuilt from `data/raw/` in a minute. |
 | `models/` | The trained scaler and models (`.joblib`) and `cluster_profiles.json` (about 8 MB). | **No** — they are rebuilt by `--train`. Run Step 2 below to create them. |
 | `logs/` | The results: charts (`.png`), scores (`.json`), experiment reports (`.md`) and the alert logs. | **No** — made when you run `--train`, `--ablation`, `--zero-day` or detection. |
@@ -170,7 +170,7 @@ pip install -r requirements.txt
 ### Step 2: Preprocess & Train the ML Models
 *(Uses any CICIDS2017 `.csv` / `.parquet` files placed inside `data/raw/`. If `data/raw/` is empty or missing, Sentinels automatically generates a realistic synthetic lab dataset so you can test immediately.)*
 
-To reproduce the reported results, download these three files from the `machine_learning/` folder of the public Hugging Face mirror [bvsam/cic-ids-2017](https://huggingface.co/datasets/bvsam/cic-ids-2017/tree/main/machine_learning) (about 83 MB in total) into `data/raw/`:
+To reproduce the reported results, download these three files from the `machine_learning/` folder of the public Hugging Face mirror [bvsam/cic-ids-2017](https://huggingface.co/datasets/bvsam/cic-ids-2017/tree/main/machine_learning) (about 83 MB in total) into `data/raw/` (create it first with `mkdir -p data/raw`):
 - `Friday-WorkingHours-Afternoon-DDos.pcap_ISCX.csv.parquet`
 - `Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX.csv.parquet`
 - `Tuesday-WorkingHours.pcap_ISCX.csv.parquet`
@@ -215,13 +215,13 @@ Choose any mode below:
   ```
 
 ### Step 4: Run the Robustness Experiment (Optional)
-Retrains the Random Forest with and without the destination port, under stratified 5-fold cross-validation, on both the original and a deduplicated copy of the data. Takes about 2 minutes on a laptop CPU with the CICIDS2017 files in `data/raw/`.
+Retrains the Random Forest with and without the destination port, under stratified 5-fold cross-validation, on both the original and a deduplicated copy of the data. Takes about 2–5 minutes on a laptop CPU with the CICIDS2017 files in `data/raw/`.
 ```bash
 python main.py --ablation
 ```
 Results are saved to `logs/ablation_cv_report.md` (Markdown tables) and `logs/ablation_cv_results.json`. Removing the port lowers macro F1 only from 0.999 to about 0.984, so the model does not depend on the port alone.
 
-To test zero-day detection, hold out each attack class in turn and check whether the system still raises an alert on it (about 8 minutes):
+To test zero-day detection, hold out each attack class in turn and check whether the system still raises an alert on it (about 3–5 minutes):
 ```bash
 python main.py --zero-day
 ```
@@ -249,12 +249,12 @@ Trained & evaluated on **58,832 balanced flows** from the official **CICIDS2017*
 | :--- | :--- |
 | **Random Forest Accuracy** | **`99.87%`** (`11,752 / 11,767` correct) |
 | **Random Forest Macro F1-Score** | **`0.9987`** (Benign `0.9977` · DDoS `0.9988` · PortScan `0.9998` · BruteForce `0.9986`) |
-| **K-Means Silhouette Score (`k=4`)** | **`0.4862`** (all 4 classes separated into distinct unsupervised clusters) |
+| **K-Means Silhouette Score (`k=4`)** | **`0.4862`** (PortScan and part of the normal traffic get their own clusters; DDoS and BruteForce share clusters, so the cluster risk level is only a rough hint — 56% of normal test flows fall in a HIGH-risk cluster) |
 | **Isolation Forest Benign FPR** | **`5.0%`** (baseline novelty detector for zero-day anomalies) |
 | **Unseen-attack detection (leave-one-attack-out)** | **`0–5%`** at the shipped threshold — zero-day detection does not yet work on real data |
 | **5-Fold CV Accuracy (all features)** | **`99.90% ± 0.03`** |
-| **5-Fold CV Accuracy without port & protocol** | **`98.40% ± 0.14`** (`99.51%` on deduplicated data; port alone gives `96.03%`) |
-| **Automated Test Suite (`pytest`)** | **22 tests** (`python -m pytest tests/test_sentinels.py -v`); the trained-model test is skipped until you run `--preprocess` and `--train` |
+| **5-Fold CV Accuracy without port & protocol** | **`98.40% ± 0.14`** (`99.51%` on deduplicated data; port alone gives `96.03%`). About 16% of test flows have an exact copy in the training data; the deduplicated result shows this does not inflate the score. |
+| **Automated Test Suite (`pytest`)** | **30 tests** (`python -m pytest tests/test_sentinels.py -v`); the trained-model and dashboard tests are skipped until you run `--preprocess` and `--train` |
 
 ### ✅ Completed
 - [x] Project directory layout (`data/`, `models/`, `logs/`, `tests/`), `requirements.txt`, and `.gitignore`.
@@ -264,7 +264,7 @@ Trained & evaluated on **58,832 balanced flows** from the official **CICIDS2017*
 - [x] Supervised engine (**Random Forest**) with per-class metrics (`logs/evaluation_metrics.json`), Confusion Matrix (`logs/confusion_matrix.png`), and Feature Importance plot (`logs/feature_importance.png`).
 - [x] Hybrid real-time detection engine (`--detect-sim`, `--pcap`, `--detect-live`) with zero-day anomaly flagging, `rich` CLI dashboard, and `logs/alerts.csv` + `logs/alerts.log`.
 - [x] Scapy packet capture & `.pcap` replay verified via automated `pytest` suite (`tests/test_sentinels.py`).
-- [x] Dark-mode Streamlit SOC web dashboard (`dashboard.py` + `.streamlit/config.toml`) verified via `AppTest`.
+- [x] Dark-mode Streamlit SOC web dashboard (`dashboard.py` + `.streamlit/config.toml`), checked by a page-load test (`AppTest`).
 - [x] Port-ablation + stratified 5-fold cross-validation experiment (`sentinels/ablation_cv.py`, `python main.py --ablation`).
 - [x] Leave-one-attack-out zero-day test (`sentinels/zero_day.py`, `python main.py --zero-day`).
 

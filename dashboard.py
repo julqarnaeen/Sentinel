@@ -494,7 +494,6 @@ def _render_live_dashboard_content(
     alerts = sum(1 for r in records if r["Severity"] != "NORMAL")
     zero_days = sum(1 for r in records if str(r["Verdict"]).startswith("Zero-Day"))
     threats = counts["DDoS"] + counts["PortScan"] + counts["BruteForce"]  # flows the Random Forest called an attack
-    threat_pct = (threats / total * 100.0) if total else 0.0
 
     k1, k2, k3, k4, k5 = st.columns(5)
     with k1:
@@ -524,7 +523,7 @@ def _render_live_dashboard_content(
         render_kpi_card(
             "Alerts Triggered",
             f"{alerts:,}",
-            f"{threat_pct:.1f}% hostile ratio" if total else "0 active alerts",
+            f"{alerts / total * 100:.1f}% of flows" if total else "0 active alerts",
             "#A855F7",
         )
 
@@ -682,7 +681,9 @@ def main() -> None:
 
         if st.button("🧠 Train All ML Models", width="stretch", type="primary"):
             with st.spinner("Training K-Means, Isolation Forest & Random Forest..."):
-                if not config.TRAIN_DATA_PATH.exists():
+                # Step 1 must have run, and its scaler must still exist (it can be
+                # missing if models/ was emptied while the cleaned data was kept)
+                if not config.TRAIN_DATA_PATH.exists() or not config.SCALER_PATH.exists():
                     run_preprocessing()
                 run_clustering_training()
                 run_classifier_training()
@@ -959,31 +960,35 @@ def main() -> None:
 
         preset = FLOW_PRESETS[selected_preset]
 
+        # Each input's `key` includes the chosen example's name, so picking another
+        # example gives every input a fresh start with that example's values (without
+        # it, a value you edited could survive the switch and give a wrong verdict).
         in1, in2, in3 = st.columns(3)
         with in1:
-            dst_port = st.number_input("Destination Port", min_value=1, max_value=65535, value=int(preset["destination_port"]))
+            dst_port = st.number_input("Destination Port", min_value=1, max_value=65535, value=int(preset["destination_port"]), key=f"inspector_1_{selected_preset}")
             proto_name = st.selectbox(
                 "Protocol",
                 options=["TCP", "UDP", "ICMP"],
                 index=0 if preset["protocol"] == 6 else (1 if preset["protocol"] == 17 else 2),
+                key=f"inspector_protocol_{selected_preset}",
             )
-            flow_duration = st.number_input("Flow Duration (µs)", min_value=1.0, max_value=2e7, value=float(preset["flow_duration"]))
-            fwd_pkts = st.number_input("Total Fwd Packets", min_value=1, max_value=5000, value=int(preset["total_fwd_packets"]))
-            bwd_pkts = st.number_input("Total Bwd Packets", min_value=0, max_value=5000, value=int(preset["total_bwd_packets"]))
+            flow_duration = st.number_input("Flow Duration (µs)", min_value=1.0, max_value=2e7, value=float(preset["flow_duration"]), key=f"inspector_2_{selected_preset}")
+            fwd_pkts = st.number_input("Total Fwd Packets", min_value=1, max_value=5000, value=int(preset["total_fwd_packets"]), key=f"inspector_3_{selected_preset}")
+            bwd_pkts = st.number_input("Total Bwd Packets", min_value=0, max_value=5000, value=int(preset["total_bwd_packets"]), key=f"inspector_4_{selected_preset}")
 
         with in2:
-            pkt_len_mean = st.slider("Packet Length Mean (bytes)", 0.0, 1500.0, float(preset["packet_length_mean"]))
-            pkt_len_std = st.slider("Packet Length Std (bytes)", 0.0, 700.0, float(preset["packet_length_std"]))
-            bytes_per_s = st.number_input("Flow Bytes/s", min_value=0.0, max_value=5e7, value=float(preset["flow_bytes_per_s"]))
-            pkts_per_s = st.number_input("Flow Packets/s", min_value=0.0, max_value=2e5, value=float(preset["flow_packets_per_s"]))
-            iat_mean = st.number_input("Packet IAT Mean (µs)", min_value=1.0, max_value=5e6, value=float(preset["packet_iat_mean"]))
+            pkt_len_mean = st.slider("Packet Length Mean (bytes)", 0.0, 1500.0, float(preset["packet_length_mean"]), key=f"inspector_5_{selected_preset}")
+            pkt_len_std = st.slider("Packet Length Std (bytes)", 0.0, 700.0, float(preset["packet_length_std"]), key=f"inspector_6_{selected_preset}")
+            bytes_per_s = st.number_input("Flow Bytes/s", min_value=0.0, max_value=5e7, value=float(preset["flow_bytes_per_s"]), key=f"inspector_7_{selected_preset}")
+            pkts_per_s = st.number_input("Flow Packets/s", min_value=0.0, max_value=2e5, value=float(preset["flow_packets_per_s"]), key=f"inspector_8_{selected_preset}")
+            iat_mean = st.number_input("Packet IAT Mean (µs)", min_value=1.0, max_value=5e6, value=float(preset["packet_iat_mean"]), key=f"inspector_9_{selected_preset}")
 
         with in3:
-            syn_cnt = st.number_input("SYN Flag Count", min_value=0, max_value=3000, value=int(preset["syn_flag_count"]))
-            ack_cnt = st.number_input("ACK Flag Count", min_value=0, max_value=3000, value=int(preset["ack_flag_count"]))
-            rst_cnt = st.number_input("RST Flag Count", min_value=0, max_value=100, value=int(preset["rst_flag_count"]))
-            fin_cnt = st.number_input("FIN Flag Count", min_value=0, max_value=100, value=int(preset["fin_flag_count"]))
-            psh_cnt = st.number_input("PSH Flag Count", min_value=0, max_value=1000, value=int(preset["psh_flag_count"]))
+            syn_cnt = st.number_input("SYN Flag Count", min_value=0, max_value=3000, value=int(preset["syn_flag_count"]), key=f"inspector_10_{selected_preset}")
+            ack_cnt = st.number_input("ACK Flag Count", min_value=0, max_value=3000, value=int(preset["ack_flag_count"]), key=f"inspector_11_{selected_preset}")
+            rst_cnt = st.number_input("RST Flag Count", min_value=0, max_value=100, value=int(preset["rst_flag_count"]), key=f"inspector_12_{selected_preset}")
+            fin_cnt = st.number_input("FIN Flag Count", min_value=0, max_value=100, value=int(preset["fin_flag_count"]), key=f"inspector_13_{selected_preset}")
+            psh_cnt = st.number_input("PSH Flag Count", min_value=0, max_value=1000, value=int(preset["psh_flag_count"]), key=f"inspector_14_{selected_preset}")
 
         # Every change to a slider or box runs the file again, so the flow below is
         # rebuilt and checked again straight away: the verdict changes as you edit.
@@ -1113,7 +1118,7 @@ def main() -> None:
             # Search for the typed text in every column of every alert (capitals do not matter)
             if search_ip.strip():
                 mask = alerts_df.astype(str).apply(
-                    lambda col: col.str.contains(search_ip.strip(), case=False, na=False)
+                    lambda col: col.str.contains(search_ip.strip(), case=False, na=False, regex=False)
                 ).any(axis=1)
                 alerts_df = alerts_df[mask]
 

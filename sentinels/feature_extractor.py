@@ -238,12 +238,19 @@ def _import_scapy():
 
 
 def scapy_packet_to_record(packet: Any) -> Optional[PacketRecord]:
-    """Turn one Scapy packet into a PacketRecord; returns None if it is not an internet (IP) packet."""
-    IP, TCP, UDP, ICMP, _, _ = _import_scapy()
-    if not packet.haslayer(IP):
-        return None
+    """Turn one Scapy packet into a PacketRecord; returns None if it is not an internet (IP) packet.
 
-    ip_layer = packet[IP]
+    Both IPv4 and the newer IPv6 addresses are read.
+    """
+    IP, TCP, UDP, ICMP, _, _ = _import_scapy()
+    from scapy.layers.inet6 import IPv6  # type: ignore
+
+    if packet.haslayer(IP):
+        ip_layer = packet[IP]
+    elif packet.haslayer(IPv6):
+        ip_layer = packet[IPv6]
+    else:
+        return None
     src_ip = str(ip_layer.src)
     dst_ip = str(ip_layer.dst)
     pkt_len = int(len(packet))  # whole packet size, headers included (CICIDS2017 counts only the data)
@@ -276,7 +283,7 @@ def scapy_packet_to_record(packet: Any) -> Optional[PacketRecord]:
         protocol = config.PROTOCOL_MAP["ICMP"]
     else:
         # Any other kind of packet: keep its protocol number; it has no ports
-        protocol = int(getattr(ip_layer, "proto", 0))
+        protocol = int(getattr(ip_layer, "proto", getattr(ip_layer, "nh", 0)))  # IPv4 calls it "proto", IPv6 "nh"
 
     return PacketRecord(
         timestamp=ts,
@@ -305,7 +312,10 @@ def extract_flows_from_pcap(
     Flows still open at the end of the file are included too.
     """
     _, _, _, _, _, rdpcap = _import_scapy()
-    packets = rdpcap(str(pcap_path))
+    try:
+        packets = rdpcap(str(pcap_path))
+    except Exception as exc:  # Scapy raises its own error type for files it cannot read
+        raise ValueError(f"Cannot read {pcap_path} as a capture file (.pcap / .pcapng): {exc}") from exc
     aggregator = FlowAggregator(window_seconds=window_seconds)
     flows: List[Dict[str, Any]] = []
 
@@ -313,8 +323,10 @@ def extract_flows_from_pcap(
         record = scapy_packet_to_record(pkt)
         if record is None:
             continue
-        aggregator.add_packet(record)
+        # First close the flows whose time is up, THEN add the packet. The other way
+        # round, a late packet would be glued onto a flow that had already ended.
         flows.extend(aggregator.flush_expired(now=record.timestamp))
+        aggregator.add_packet(record)
 
     flows.extend(aggregator.flush_all())
     return flows
@@ -342,10 +354,21 @@ class LivePacketSniffer:
         self._flush_thread: Optional[threading.Thread] = None
         # Makes sure on_flow is never running twice at the same moment
         self._callback_lock = threading.Lock()
+        self._last_loopback: Optional[Tuple[bytes, float]] = None  # last packet seen on lo (to skip its twin)
         self.callback_errors = 0  # how many flows caused an error in the detector
 
     def _handle_packet(self, packet: Any) -> None:
         """Called by Scapy for each packet: read it and add it to its flow (non-IP packets are ignored)."""
+        # On the Linux loopback card (lo) every packet is seen twice: once going out
+        # and once coming in, as two identical copies right after each other. Skip
+        # the second copy, so each packet is counted once. Real cards are not affected.
+        if str(getattr(packet, "sniffed_on", "")) in {"lo", "lo0"}:
+            raw = bytes(packet)
+            ts = float(getattr(packet, "time", 0.0))
+            last = self._last_loopback
+            self._last_loopback = (raw, ts)
+            if last is not None and last[0] == raw and abs(ts - last[1]) < 0.001:
+                return
         record = scapy_packet_to_record(packet)
         if record is not None:
             self.aggregator.add_packet(record)

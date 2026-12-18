@@ -11,8 +11,9 @@ The steps:
     2. Tidy the column names (CICIDS2017 has stray spaces in them) and rename
        the many attack names (like "FTP-Patator" or "SSH-Patator") into our
        four answers: Benign, DDoS, PortScan, BruteForce.
-    3. Throw away broken rows (empty cells, "Infinity", negative times), and
-       limit very large classes so that no single class drowns out the others.
+    3. Throw away broken rows (empty cells, "Infinity"), set impossible negative
+       values to 0, and limit very large classes so that no single class drowns
+       out the others.
     4. Split the data: 80% to train on, 20% kept aside for testing. Then put all
        numbers on a similar scale. The scale is learned from the training part
        ONLY, so nothing about the test data "leaks" into training (that would
@@ -217,10 +218,14 @@ def _generate_class_flows(
 
 
 def generate_synthetic_dataset(
-    output_path: Path = config.SYNTHETIC_DATASET_PATH,
+    output_path: Optional[Path] = None,
     seed: int = config.RANDOM_STATE,
 ) -> pd.DataFrame:
     """Make the whole practice dataset (all four classes) and save it as a CSV file."""
+    # Look the default up only now (not when Python first reads this file), so the
+    # tests can point it at a temporary folder.
+    if output_path is None:
+        output_path = config.SYNTHETIC_DATASET_PATH
     config.ensure_directories()
     rng = np.random.default_rng(seed)  # fixed seed, so the same dataset is made every time
     frames = [
@@ -244,8 +249,9 @@ def _discover_raw_datasets(raw_dir: Path) -> List[Path]:
     """List the dataset files (CSV or Parquet) in raw_dir, preferring real data over practice data."""
     if not raw_dir.exists():
         return []
+    # Compare the ending in lower case, so "X.CSV" is found as well as "x.csv"
     all_files = sorted(
-        list(raw_dir.glob("*.csv")) + list(raw_dir.glob("*.parquet"))
+        p for p in raw_dir.iterdir() if p.is_file() and p.suffix.lower() in {".csv", ".parquet"}
     )
     # The made-up practice file is only used when there is no real dataset
     external_files = [p for p in all_files if p.name != config.SYNTHETIC_DATASET_PATH.name]
@@ -274,6 +280,27 @@ def read_raw_dataset_file(path: Path) -> pd.DataFrame:
         return pd.read_csv(path, low_memory=False)
     except UnicodeDecodeError:
         return pd.read_csv(path, low_memory=False, encoding="latin-1")
+
+
+def load_clean_raw_files(dataset_files: List[Path]) -> pd.DataFrame:
+    """Read and clean each dataset file, then join them into one table.
+
+    Each file is cleaned on its own BEFORE joining. Different files can spell the
+    same column differently (the original CICIDS2017 CSVs put a space in front of
+    names, the Parquet files do not). Joining first would make two separate
+    columns, and every row of one file would then be thrown away as "empty".
+    """
+    frames = []
+    for path in dataset_files:
+        console.print(f"  • Reading [bold]{path.name}[/bold]...")
+        frames.append(_normalize_dataframe(read_raw_dataset_file(path)))
+    return pd.concat(frames, ignore_index=True)
+
+
+def check_raw_dir(raw_dir: Optional[Path]) -> None:
+    """Stop with a clear message if a dataset folder was given but does not exist."""
+    if raw_dir is not None and not Path(raw_dir).is_dir():
+        raise FileNotFoundError(f"Dataset folder not found: {raw_dir}")
 
 
 def safe_raw_upload_path(filename: str) -> Path:
@@ -468,28 +495,35 @@ def run_preprocessing(
     later as a separate command.
     """
     config.ensure_directories()
+    check_raw_dir(raw_dir)
     source_dir = raw_dir if raw_dir is not None else config.RAW_DATA_DIR
 
     console.rule("[bold blue]Sentinels — Stage 1: Data Preprocessing[/bold blue]")
 
     dataset_files = [] if force_synthetic else _discover_raw_datasets(source_dir)
     if not dataset_files:
+        reason = "--synthetic was given" if force_synthetic else f"no dataset CSV/Parquet files found in {source_dir}"
         console.print(
-            "[yellow]No external dataset CSV/Parquet files found in data/raw/. "
+            f"[yellow]Using synthetic data ({reason}). "
             "Generating realistic CICIDS2017-formatted synthetic traffic for lab use...[/yellow]"
         )
-        raw_df = generate_synthetic_dataset()
+        cleaned_df = _normalize_dataframe(generate_synthetic_dataset())
     else:
         console.print(f"[green]Loading {len(dataset_files)} raw dataset file(s) from:[/green] {source_dir}")
-        frames = []
-        for path in dataset_files:
-            console.print(f"  • Reading [bold]{path.name}[/bold]...")
-            frames.append(read_raw_dataset_file(path))
-        raw_df = pd.concat(frames, ignore_index=True)
+        cleaned_df = load_clean_raw_files(dataset_files)
 
-    cleaned_df = _normalize_dataframe(raw_df)
     if cleaned_df.empty:
         raise RuntimeError("No valid rows remained after cleaning and label mapping.")
+
+    # A class with fewer than 2 flows cannot be split into a training and a test part,
+    # so it is left out (with a warning) instead of crashing the split below.
+    class_sizes = cleaned_df[config.LABEL_COLUMN].value_counts()
+    too_small = class_sizes[class_sizes < 2]
+    if len(too_small):
+        console.print(f"[yellow]Leaving out classes with fewer than 2 flows: {', '.join(too_small.index)}[/yellow]")
+        cleaned_df = cleaned_df[~cleaned_df[config.LABEL_COLUMN].isin(too_small.index)]
+    if cleaned_df[config.LABEL_COLUMN].nunique() < 2:
+        raise RuntimeError("The data needs at least 2 traffic classes (for example Benign and one attack).")
 
     balanced_df = _balance_classes(
         cleaned_df,

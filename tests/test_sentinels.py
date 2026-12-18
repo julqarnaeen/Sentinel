@@ -228,8 +228,10 @@ def test_cli_no_args_exits_cleanly():
 # ---------------------------------------------------------------------------
 # 6. The "remove the port + test many times" experiment
 # ---------------------------------------------------------------------------
-def test_ablation_cv_runs_on_synthetic_data(tmp_path):
+def test_ablation_cv_runs_on_synthetic_data(tmp_path, monkeypatch):
     """The experiment runs for every feature list and writes its result files."""
+    # Save the made-up dataset in a temporary folder, not in the project's data/raw/
+    monkeypatch.setattr(config, "SYNTHETIC_DATASET_PATH", tmp_path / "synthetic_network_flows.csv")
     from sentinels.ablation_cv import FEATURE_SETS, run_ablation_cv
 
     out_json = tmp_path / "ablation.json"
@@ -259,8 +261,10 @@ def test_ablation_cv_runs_on_synthetic_data(tmp_path):
 # ---------------------------------------------------------------------------
 # 7. The "hide one attack type" experiment
 # ---------------------------------------------------------------------------
-def test_zero_day_experiment_runs_on_synthetic_data(tmp_path):
+def test_zero_day_experiment_runs_on_synthetic_data(tmp_path, monkeypatch):
     """Each attack type is hidden in turn; the numbers add up and the result files are written."""
+    # Save the made-up dataset in a temporary folder, not in the project's data/raw/
+    monkeypatch.setattr(config, "SYNTHETIC_DATASET_PATH", tmp_path / "synthetic_network_flows.csv")
     from sentinels.zero_day import ATTACK_CLASSES, run_zero_day_experiment
 
     results = run_zero_day_experiment(
@@ -447,3 +451,68 @@ def test_web_attack_label_dash_variants(dash):
     }
     cleaned = _normalize_dataframe(pd.DataFrame(row))
     assert list(cleaned[config.LABEL_COLUMN]) == ["BruteForce"]
+
+
+@pytest.mark.skipif(
+    not (config.SCALER_PATH.exists() and config.RF_CLASSIFIER_PATH.exists()),
+    reason="Trained model artifacts not found in models/",
+)
+def test_dashboard_page_loads_without_errors():
+    """The web dashboard opens with no error on the page (Streamlit's own test tool)."""
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_file(str(SENTINEL_ROOT / "dashboard.py"), default_timeout=120).run()
+    assert not app.exception
+    assert any("Live Threat Monitor" in t.label for t in app.tabs)
+
+
+def test_pcap_late_packet_starts_a_new_flow(tmp_path):
+    """Two packets 50 s apart are two flows, not one 50-second flow (window is 3 s)."""
+    scapy = pytest.importorskip("scapy.all")
+    a = scapy.IP(src="10.0.0.1", dst="10.0.0.2") / scapy.UDP(sport=5000, dport=53) / b"x"
+    b = a.copy()
+    a.time, b.time = 100.0, 150.0
+    pcap = tmp_path / "late.pcap"
+    scapy.wrpcap(str(pcap), [a, b])
+
+    flows = extract_flows_from_pcap(pcap, window_seconds=3.0)
+    assert len(flows) == 2
+    assert all(f["total_fwd_packets"] == 1 for f in flows)
+
+
+def test_ipv6_packets_are_read():
+    """IPv6 packets become records too (before, they were silently dropped)."""
+    scapy = pytest.importorskip("scapy.all")
+    pkt = scapy.IPv6(src="::1", dst="::1") / scapy.TCP(sport=40000, dport=80, flags="S")
+    record = scapy_packet_to_record(pkt)
+    assert record is not None and record.dst_port == 80 and record.protocol == 6
+
+
+def test_mixed_header_spellings_and_uppercase_extension(tmp_path):
+    """A CSV with spaced column names (and a .CSV ending) next to a clean file keeps all its rows."""
+    from sentinels.data_preprocessing import _discover_raw_datasets, load_clean_raw_files
+
+    base = {"Destination Port": [80, 80], "Flow Duration": [5000, 6000], "Total Fwd Packets": [4, 5],
+            "Total Backward Packets": [3, 3], "Packet Length Mean": [120.0, 130.0],
+            "Packet Length Std": [30.0, 31.0], "Flow Bytes/s": [1000.0, 900.0],
+            "Flow Packets/s": [10.0, 9.0], "Flow IAT Mean": [1, 2], "SYN Flag Count": [1, 1],
+            "ACK Flag Count": [3, 3], "RST Flag Count": [0, 0], "FIN Flag Count": [1, 1],
+            "PSH Flag Count": [1, 1]}
+    clean = pd.DataFrame({**base, "Label": ["BENIGN", "BENIGN"]})
+    spaced = pd.DataFrame({**base, "Label": ["DDoS", "DDoS"]}).rename(columns=lambda c: " " + c)
+    clean.to_csv(tmp_path / "a.csv", index=False)
+    spaced.to_csv(tmp_path / "b.CSV", index=False)
+
+    files = _discover_raw_datasets(tmp_path)
+    assert [p.name for p in files] == ["a.csv", "b.CSV"]
+    df = load_clean_raw_files(files)
+    assert sorted(df[config.LABEL_COLUMN].tolist()) == ["Benign", "Benign", "DDoS", "DDoS"]
+
+
+@pytest.mark.parametrize("bad", [["--detect-sim", "--limit", "0"], ["--detect-live", "--duration", "0"],
+                                 ["--ablation", "--folds", "1"], ["--detect-sim", "--csv", "a.csv", "--pcap", "b.pcap"]])
+def test_impossible_option_values_are_refused(bad):
+    """Values that would make the program run forever or fail later are refused at the start."""
+    with pytest.raises(SystemExit) as exc:
+        cli_main(bad)
+    assert exc.value.code == 2

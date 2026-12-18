@@ -187,6 +187,21 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    # Catch impossible option values straight away, with a short message
+    # (parser.error prints it and stops with exit code 2).
+    if args.folds < 2:
+        parser.error("--folds must be 2 or more")
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be 1 or more")
+    if args.delay < 0:
+        parser.error("--delay cannot be negative")
+    if args.duration is not None and args.duration <= 0:
+        parser.error("--duration must be more than 0 seconds")
+    if args.window <= 0:
+        parser.error("--window must be more than 0 seconds")
+    if args.csv is not None and args.pcap is not None:
+        parser.error("use either --csv or --pcap, not both")
+
     # If no step was chosen, show a short help box instead of doing nothing
     any_action = any(
         [
@@ -259,9 +274,14 @@ def main(argv: list[str] | None = None) -> int:
 
     # Known problems (missing models or data, a bad file, no permission to capture)
     # are shown as one short message instead of a long Python error.
-    except (FileNotFoundError, ValueError, RuntimeError, PermissionError) as exc:
+    # (OSError also covers "file not found", "no permission" and "that is a folder".)
+    except (OSError, ValueError, RuntimeError) as exc:
         console.print(f"[bold red]Error:[/bold red] {exc}")
         return 1
+    # Ctrl+C: stop quietly instead of printing a long Python error
+    except KeyboardInterrupt:
+        console.print("[yellow]Interrupted.[/yellow]")
+        return 130
 
     return 0
 
