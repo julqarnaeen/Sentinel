@@ -139,7 +139,7 @@ Sentinel/
 │   ├── raw/                    # CICIDS2017 files (you download them)
 │   └── processed/              # Made by --preprocess
 ├── models/                     # Made by --train
-├── logs/                       # Results: charts, scores, experiment reports
+├── logs/                       # Made when you run it: charts, scores, reports, alerts
 └── .streamlit/config.toml      # Dashboard colour theme
 ```
 
@@ -150,10 +150,10 @@ Sentinel/
 | `data/raw/` | The CICIDS2017 dataset files you download (about 82 MB). | **No** — too big for git. The folder is created automatically; put the downloaded files in it (Section 2C). |
 | `data/processed/` | The cleaned train/test files made by `--preprocess` (about 19 MB). | **No** — they are rebuilt from `data/raw/` in a minute. |
 | `models/` | The trained scaler and models (`.joblib`) and `cluster_profiles.json` (about 8 MB). | **No** — they are rebuilt by `--train`. Run Step 2 below to create them. |
-| `logs/` | The results: charts (`.png`), scores (`.json`) and experiment reports (`.md`). | **Yes** — so the numbers in the report can be checked without retraining. The alert logs (`alerts.csv`, `alerts.log`) are not kept, because they change on every run. |
+| `logs/` | The results: charts (`.png`), scores (`.json`), experiment reports (`.md`) and the alert logs. | **No** — made when you run `--train`, `--ablation`, `--zero-day` or detection. |
 | `tests/` | The automatic checks (`pytest`). | Yes |
 
-`data/` and `models/` are not on GitHub: the program creates them the first time it runs. Build the models on your own computer with `python main.py --preprocess` and `python main.py --train`.
+`data/`, `models/` and `logs/` are not on GitHub: the program creates them the first time it runs. Build the models on your own computer with `python main.py --preprocess` and `python main.py --train`.
 
 ---
 
