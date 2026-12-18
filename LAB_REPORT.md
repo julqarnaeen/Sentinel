@@ -89,7 +89,7 @@ Trained strictly on the **Benign** training baseline (`contamination = 0.05`, `1
 - Used alongside Random Forest in hybrid fusion to raise `MEDIUM` **Zero-Day / Unknown Anomaly** alerts whenever an unlabeled anomaly strongly deviates from normal network traffic (`anomaly_score < -0.02`).
 - **Caveat:** Section 4.6 tests this zero-day capability directly and finds that, with this threshold, it catches almost none of the truly unseen attacks on CICIDS2017.
 
-![2D PCA Cluster & Anomaly Analysis](logs/pca_clusters.png)
+*Chart: 2D PCA view of the clusters and anomalies — saved as `logs/pca_clusters.png` when you run `python main.py --train`.*
 
 ### 4.3 Supervised Attack Classification (Random Forest, `150` Trees)
 Evaluated on **11,767 held-out CICIDS2017 test flows**:
@@ -104,12 +104,12 @@ Evaluated on **11,767 held-out CICIDS2017 test flows**:
 | `BruteForce` | 0.9978 | 0.9993 | 0.9986 | 2,767 |
 | **Macro Average** | **0.9987** | **0.9987** | **0.9987** | **11,767** |
 
-![Random Forest Confusion Matrix](logs/confusion_matrix.png)
+*Chart: Random Forest confusion matrix — saved as `logs/confusion_matrix.png` when you run `python main.py --train`.*
 
 ### 4.4 Feature Importance Analysis
 The top discriminative flow features on CICIDS2017 were `destination_port` (`0.253`), `packet_length_mean` (`0.125`), `total_fwd_packets` (`0.103`), `packet_length_std` (`0.097`), and `flow_duration` (`0.080`), confirming that port targeting, payload distribution, and packet asymmetry are the strongest indicators distinguishing benign browsing from DDoS, PortScan, and BruteForce attacks.
 
-![Random Forest Feature Importances](logs/feature_importance.png)
+*Chart: Random Forest feature importances — saved as `logs/feature_importance.png` when you run `python main.py --train`.*
 
 ### 4.5 Robustness Check: Port Ablation & 5-Fold Cross-Validation
 The results above come from a single random 80/20 split, and the most important feature is the destination port. In CICIDS2017 the port almost identifies the class by itself: **128,022 of 128,025 DDoS flows target port 80**, and **every BruteForce flow targets port 21 or 22**. A model that memorises ports would score well here but fail against an attacker who simply uses a different port. We therefore ran an ablation experiment (`python main.py --ablation`, code in `sentinels/ablation_cv.py`):
