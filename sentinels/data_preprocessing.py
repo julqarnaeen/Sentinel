@@ -293,7 +293,14 @@ def load_clean_raw_files(dataset_files: List[Path]) -> pd.DataFrame:
     frames = []
     for path in dataset_files:
         console.print(f"  • Reading [bold]{path.name}[/bold]...")
-        frames.append(_normalize_dataframe(read_raw_dataset_file(path)))
+        try:
+            frames.append(_normalize_dataframe(read_raw_dataset_file(path)))
+        except (pd.errors.EmptyDataError, ValueError) as exc:
+            # One empty or broken file should not stop the whole run: skip it and say why
+            message = "the file is empty" if isinstance(exc, pd.errors.EmptyDataError) else str(exc)
+            console.print(f"[yellow]  Skipping {path.name}: {message}[/yellow]")
+    if not frames:
+        raise ValueError("None of the dataset files in the folder could be used (see the messages above).")
     return pd.concat(frames, ignore_index=True)
 
 
@@ -341,8 +348,13 @@ def invalidate_trained_models() -> List[Path]:
     return removed
 
 
-def _normalize_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
-    """Turn a raw dataset table into our standard table: the 15 features plus the label."""
+def _normalize_dataframe(raw_df: pd.DataFrame, keep_unknown_labels: bool = False) -> pd.DataFrame:
+    """Turn a raw dataset table into our standard table: the 15 features plus the label.
+
+    For training, rows whose attack name we do not know are thrown away. For replay
+    (`keep_unknown_labels=True`) they are kept with their original name (like "Bot"),
+    because unknown attacks are exactly what the zero-day check is meant to catch.
+    """
     # Step 1: rename the columns. CICIDS2017 column names have extra spaces and mixed
     # capitals (" Destination Port"), so we trim and lowercase them before looking them up.
     rename_map = {}
@@ -355,6 +367,10 @@ def _normalize_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
                 rename_map[col] = canonical
 
     df = raw_df.rename(columns=rename_map).copy()
+    # A column that already has one of our names (like "label") is not renamed when
+    # another column was renamed to that name first. Keep only the first one, so the
+    # table never has two columns with the same name.
+    df = df.loc[:, ~df.columns.duplicated()]
 
     if config.LABEL_COLUMN not in df.columns:
         raise ValueError(
@@ -379,14 +395,15 @@ def _normalize_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
     # not know become empty, and those rows are thrown away.
     # The dash in "Web Attack – Brute Force" can arrive as several different
     # characters, depending on how the file was saved. We turn them all into a plain "-".
-    df[config.LABEL_COLUMN] = (
+    original_labels = (
         df[config.LABEL_COLUMN]
         .astype(str)
         .str.replace("[\u0096\u2013\u2014\ufffd]", "-", regex=True)
         .str.strip()
-        .str.lower()
-        .map(config.RAW_LABEL_MAPPING)
     )
+    df[config.LABEL_COLUMN] = original_labels.str.lower().map(config.RAW_LABEL_MAPPING)
+    if keep_unknown_labels:
+        df[config.LABEL_COLUMN] = df[config.LABEL_COLUMN].fillna(original_labels)
     df = df.dropna(subset=[config.LABEL_COLUMN])
 
     # Step 4: keep only the 15 features and the label (CICIDS2017 has about 79 columns)
@@ -543,6 +560,16 @@ def run_preprocessing(
         dist_table.add_row(cls, f"{count:,}", f"{pct:.1f}%")
     dist_table.add_row("[bold]Total[/bold]", f"[bold]{total_rows:,}[/bold]", "[bold]100.0%[/bold]")
     console.print(dist_table)
+
+    # Each class needs at least one flow in both parts, so a very small dataset
+    # cannot be split. Stop with a clear message instead of a confusing error.
+    n_classes = balanced_df[config.LABEL_COLUMN].nunique()
+    n_test = int(np.ceil(len(balanced_df) * config.TEST_SIZE))
+    if n_test < n_classes or len(balanced_df) - n_test < n_classes:
+        raise RuntimeError(
+            f"Too few flows ({len(balanced_df)}) to split {n_classes} classes into a training "
+            "and a test part. Add more data."
+        )
 
     # Split into train (80%) and test (20%). `stratify=y` keeps the same mix of
     # classes in both parts, so every class appears in the test set.

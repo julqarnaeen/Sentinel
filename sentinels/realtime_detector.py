@@ -252,6 +252,9 @@ class SentinelDetector:
     @staticmethod
     def _log_alert(result: DetectionResult) -> None:
         """Save an alert to logs/alerts.csv (a table) and logs/alerts.log (plain text)."""
+        # The alert file may have been deleted while the program runs (for example
+        # from the dashboard), so make sure it still has its header row
+        SentinelDetector._ensure_alert_log_headers()
         with open(config.ALERTS_CSV_PATH, "a", newline="", encoding="utf-8") as fh:
             writer = csv.writer(fh)
             writer.writerow(
@@ -432,17 +435,28 @@ def load_replay_csv(csv_path: Path) -> pd.DataFrame:
         if not has_label:
             df = df.assign(**{config.LABEL_COLUMN: "benign"})
         try:
-            df = _normalize_dataframe(df)
+            # Keep flows with attack names the models were not trained on (like "Bot"):
+            # they are replayed with their original name as the right answer.
+            df = _normalize_dataframe(df, keep_unknown_labels=True)
         except ValueError as exc:
             raise ValueError(f"{csv_path.name} cannot be replayed: {exc}") from exc
         if not has_label:
             df[config.LABEL_COLUMN] = ""
 
-    features = df[config.FEATURE_COLUMNS].apply(pd.to_numeric, errors="coerce")
+    # astype(float) also works for a file with column names but no rows
+    features = df[config.FEATURE_COLUMNS].apply(pd.to_numeric, errors="coerce").astype(float)
     bad_rows = ~np.isfinite(features).all(axis=1)
     if bad_rows.any():
         console.print(f"[yellow]Skipping {int(bad_rows.sum()):,} row(s) with empty or infinite feature values.[/yellow]")
-        df = df[~bad_rows]
+    # A port is a whole number from 0 to 65535 and a protocol one from 0 to 255;
+    # anything else cannot be real traffic
+    port, proto = features["destination_port"], features["protocol"]
+    impossible = ~bad_rows & ~(
+        port.between(0, 65535) & (port % 1 == 0) & proto.between(0, 255) & (proto % 1 == 0)
+    )
+    if impossible.any():
+        console.print(f"[yellow]Skipping {int(impossible.sum()):,} row(s) with an impossible port or protocol number.[/yellow]")
+    df = df[~(bad_rows | impossible)]
     if df.empty:
         raise ValueError(f"{csv_path.name} contains no usable flows to replay.")
     return df.reset_index(drop=True)
@@ -454,6 +468,7 @@ def run_simulation(
     delay: float = config.SIMULATION_DELAY_SECONDS,
     limit: Optional[int] = None,
     no_live_ui: bool = False,
+    window_seconds: float = config.FLOW_WINDOW_SECONDS,
 ) -> Dict[str, Any]:
     """Replay saved flows (from a CSV or a .pcap file) through the detector, one by one.
 
@@ -468,7 +483,7 @@ def run_simulation(
         if not pcap_path.exists():
             raise FileNotFoundError(f"PCAP file not found: {pcap_path}")
         console.print(f"[cyan]Extracting flows from PCAP:[/cyan] {pcap_path}")
-        flows = extract_flows_from_pcap(pcap_path)
+        flows = extract_flows_from_pcap(pcap_path, window_seconds=window_seconds)
         mode_label = f"PCAP Replay ({pcap_path.name})"
     else:
         source_csv = csv_path if csv_path is not None else config.SIMULATION_DATA_PATH
@@ -512,7 +527,11 @@ def run_simulation(
                 if delay > 0:
                     time.sleep(delay)
     except KeyboardInterrupt:
+        # Show what was found so far, then pass Ctrl+C on so main.py stops every
+        # later step too (and reports exit code 130)
         console.print("\n[yellow]Simulation interrupted by user.[/yellow]")
+        _print_final_summary(state)
+        raise
 
     _print_final_summary(state)
     return {
@@ -546,6 +565,7 @@ def run_live(
 
     state = _DashboardState(mode_label=f"Live Sniffer ({iface_label})")
     use_live = sys.stdout.isatty() and not no_live_ui
+    interrupted = False
 
     if use_live:
         with Live(state.render(), console=console, refresh_per_second=4) as live:
@@ -564,6 +584,7 @@ def run_live(
                 sniffer.start(duration=duration)
             except KeyboardInterrupt:
                 console.print("\n[yellow]Live capture stopped by user.[/yellow]")
+                interrupted = True
             except PermissionError as exc:
                 raise PermissionError(
                     "Live packet capture requires Administrator/root privileges and Npcap (Windows) or libpcap (Linux)."
@@ -584,12 +605,16 @@ def run_live(
             sniffer.start(duration=duration)
         except KeyboardInterrupt:
             console.print("\n[yellow]Live capture stopped by user.[/yellow]")
+            interrupted = True
         except PermissionError as exc:
             raise PermissionError(
                 "Live packet capture requires Administrator/root privileges and Npcap (Windows) or libpcap (Linux)."
             ) from exc
 
     _print_final_summary(state)
+    if interrupted:
+        # Pass Ctrl+C on to main.py, so it reports exit code 130
+        raise KeyboardInterrupt
     return {
         "total_flows": state.total_flows,
         "alerts_logged": state.alerts_logged,

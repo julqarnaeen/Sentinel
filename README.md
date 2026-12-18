@@ -104,7 +104,7 @@ Live packets captured by `scapy` are aggregated over a short sliding time window
 
 ## 4. Python Project Structure — How Many `.py` Files Are Needed?
 
-The main code is **7 `.py` files** (six in the `sentinels/` package plus `main.py`), organized cleanly by responsibility so each stage of the Machine Learning pipeline is modular, testable, and easy to present in a lab evaluation:
+The code is **11 `.py` files**: the `sentinels/` package (eight modules plus `__init__.py`), `main.py` for the command line and `dashboard.py` for the web page, organized cleanly by responsibility so each stage of the Machine Learning pipeline is modular, testable, and easy to present in a lab evaluation:
 
 | # | File Name | Role & Responsibilities |
 | :-: | :--- | :--- |
@@ -115,6 +115,9 @@ The main code is **7 `.py` files** (six in the `sentinels/` package plus `main.p
 | **5** | `sentinels/feature_extractor.py` | **Live Packet-to-Flow Converter.** Uses `scapy` packet callbacks to group packets by `(src_ip, dst_ip, dst_port, protocol)` within a time window and computes the exact statistical features expected by the ML models. |
 | **6** | `sentinels/realtime_detector.py` | **Real-Time NIDS Engine.** Loads the saved scaler, clustering model, and classifier. Runs either **live packet sniffing** or **simulated traffic replay**, outputs real-time color-coded alerts for anomalies/attacks, and logs incidents to `logs/alerts.csv`. |
 | **7** | `main.py` | **Unified CLI Entry Point.** Provides a single command-line interface (`--preprocess`, `--train`, `--detect-live`, `--detect-sim`) to run any stage of the Sentinels pipeline. |
+| **8** | `sentinels/ablation_cv.py` | **Port Ablation Experiment.** 5-fold cross-validation with and without `destination_port`, on the original and deduplicated data (`--ablation`). |
+| **9** | `sentinels/zero_day.py` | **Zero-Day Experiment.** Hides one attack type from training and checks whether the system still flags it (`--zero-day`). |
+| **10** | `dashboard.py` | **Web Dashboard.** Streamlit page with the live monitor, model charts, flow inspector and alert logs (`streamlit run dashboard.py`). |
 
 ### Complete Directory Layout
 ```text
@@ -133,7 +136,7 @@ Sentinel/
 │   ├── ablation_cv.py          # Experiment: remove the port + 5-fold cross-validation
 │   └── zero_day.py             # Experiment: hide one attack type, see if it is still caught
 ├── tests/
-│   └── test_sentinels.py       # 30 automatic tests (pytest)
+│   └── test_sentinels.py       # 39 automatic tests (pytest)
 ├── data/
 │   ├── raw/                    # CICIDS2017 files (you download them)
 │   └── processed/              # Made by --preprocess
@@ -254,11 +257,11 @@ Trained & evaluated on **58,832 balanced flows** from the official **CICIDS2017*
 | **Unseen-attack detection (leave-one-attack-out)** | **`0–5%`** at the shipped threshold — zero-day detection does not yet work on real data |
 | **5-Fold CV Accuracy (all features)** | **`99.90% ± 0.03`** |
 | **5-Fold CV Accuracy without port & protocol** | **`98.40% ± 0.14`** (`99.51%` on deduplicated data; port alone gives `96.03%`). About 16% of test flows have an exact copy in the training data; the deduplicated result shows this does not inflate the score. |
-| **Automated Test Suite (`pytest`)** | **30 tests** (`python -m pytest tests/test_sentinels.py -v`); the trained-model and dashboard tests are skipped until you run `--preprocess` and `--train` |
+| **Automated Test Suite (`pytest`)** | **39 tests** (`python -m pytest tests/test_sentinels.py -v`); the trained-model and dashboard tests are skipped until you run `--preprocess` and `--train` |
 
 ### ✅ Completed
 - [x] Project directory layout (`data/`, `models/`, `logs/`, `tests/`), `requirements.txt`, and `.gitignore`.
-- [x] All **7 core Python modules** (the six files in `sentinels/` plus `main.py`) with clear architectural and inline comments.
+- [x] All Python modules (the eight in `sentinels/`, `main.py` and `dashboard.py`) with clear architectural and inline comments.
 - [x] Real **CICIDS2017** CSV & Parquet ingestion with `log1p + StandardScaler` pipeline (plus synthetic fallback when `data/raw/` is empty).
 - [x] Unsupervised engine (**K-Means** + **Isolation Forest**) with post-hoc cluster risk profiling and 2D PCA plots (`logs/pca_clusters.png`).
 - [x] Supervised engine (**Random Forest**) with per-class metrics (`logs/evaluation_metrics.json`), Confusion Matrix (`logs/confusion_matrix.png`), and Feature Importance plot (`logs/feature_importance.png`).

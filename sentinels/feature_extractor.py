@@ -98,7 +98,9 @@ class _FlowBucket:
 
         self.lengths.append(pkt.length)
         self.timestamps.append(pkt.timestamp)
-        self.last_time = max(self.last_time, pkt.timestamp)  # packets can arrive a little out of order
+        # Packets can arrive a little out of order, so keep the earliest and latest times
+        self.start_time = min(self.start_time, pkt.timestamp)
+        self.last_time = max(self.last_time, pkt.timestamp)
         self.syn_count += pkt.syn
         self.ack_count += pkt.ack
         self.rst_count += pkt.rst
@@ -247,6 +249,11 @@ def scapy_packet_to_record(packet: Any) -> Optional[PacketRecord]:
 
     if packet.haslayer(IP):
         ip_layer = packet[IP]
+        # A big packet can be cut into pieces (fragments). Only the first piece has the
+        # TCP/UDP header with the ports, so later pieces would wrongly look like a
+        # separate flow with port 0. We skip them.
+        if int(ip_layer.frag) > 0:
+            return None
     elif packet.haslayer(IPv6):
         ip_layer = packet[IPv6]
     else:
@@ -279,7 +286,8 @@ def scapy_packet_to_record(packet: Any) -> Optional[PacketRecord]:
         protocol = config.PROTOCOL_MAP["UDP"]
         src_port = int(udp.sport)
         dst_port = int(udp.dport)
-    elif packet.haslayer(ICMP):
+    elif packet.haslayer(ICMP) or any(layer.__name__.startswith("ICMPv6") for layer in packet.layers()):
+        # Ping and other ICMP messages, for IPv4 and IPv6 (where it is called ICMPv6)
         protocol = config.PROTOCOL_MAP["ICMP"]
     else:
         # Any other kind of packet: keep its protocol number; it has no ports
@@ -414,7 +422,14 @@ class LivePacketSniffer:
             if duration is not None and duration > 0:
                 sniff_kwargs["timeout"] = duration
 
+            started = time.monotonic()
             sniff(**sniff_kwargs)
+            # Scapy catches Ctrl+C itself and just returns. If capture ended early
+            # (before the time limit, and not through stop()), it was Ctrl+C, so we
+            # pass it on: the caller then knows the user stopped it.
+            ended_early = duration is None or time.monotonic() - started < duration
+            if ended_early and not self._stop_event.is_set():
+                raise KeyboardInterrupt
         finally:
             # This always runs (time up, Ctrl+C or error), so no collected flow is lost
             self.stop()

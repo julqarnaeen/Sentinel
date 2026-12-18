@@ -41,7 +41,12 @@ import pandas as pd
 import streamlit as st
 
 from sentinels import config
-from sentinels.data_preprocessing import run_preprocessing, safe_raw_upload_path
+from sentinels.data_preprocessing import (
+    _normalize_dataframe,
+    read_raw_dataset_file,
+    run_preprocessing,
+    safe_raw_upload_path,
+)
 from sentinels.realtime_detector import DetectionResult, SentinelDetector
 from sentinels.train_classifier import run_classifier_training
 from sentinels.train_clustering import run_clustering_training
@@ -516,7 +521,7 @@ def _render_live_dashboard_content(
         render_kpi_card(
             "Zero-Day Anomalies",
             f"{zero_days:,}",
-            "Isolation Forest outliers",
+            "RF Benign + IF outlier",
             "#F59E0B",
         )
     with k5:
@@ -670,7 +675,12 @@ def main() -> None:
         st.markdown("#### 🚀 Pipeline Controls")
         if st.button("🔄 Run Preprocessing", width="stretch"):
             with st.spinner("Cleaning dataset, splitting 80/20 & fitting StandardScaler..."):
-                run_preprocessing()
+                try:
+                    run_preprocessing()
+                except (OSError, ValueError, RuntimeError) as exc:
+                    # Show the problem as a short message instead of a long Python error
+                    st.error(f"Preprocessing failed: {exc}")
+                    st.stop()
             # Step 1 just wrote new replay data and a new scaler, and deleted the models that
             # matched the old scaler. So forget everything kept in memory (including the
             # loaded detector); the page then asks for retraining instead of using old models.
@@ -683,10 +693,14 @@ def main() -> None:
             with st.spinner("Training K-Means, Isolation Forest & Random Forest..."):
                 # Step 1 must have run, and its scaler must still exist (it can be
                 # missing if models/ was emptied while the cleaned data was kept)
-                if not config.TRAIN_DATA_PATH.exists() or not config.SCALER_PATH.exists():
-                    run_preprocessing()
-                run_clustering_training()
-                run_classifier_training()
+                try:
+                    if not config.TRAIN_DATA_PATH.exists() or not config.SCALER_PATH.exists():
+                        run_preprocessing()
+                    run_clustering_training()
+                    run_classifier_training()
+                except (OSError, ValueError, RuntimeError) as exc:
+                    st.error(f"Training failed: {exc}")
+                    st.stop()
             # Forget what was kept in memory, so the new models and scores are loaded
             st.cache_resource.clear()
             st.cache_data.clear()
@@ -710,7 +724,16 @@ def main() -> None:
                 st.error(str(exc))
             else:
                 dest.write_bytes(uploaded.getvalue())
-                st.success(f"Saved `{dest.name}` to `data/raw/`. Click **Run Preprocessing** then **Train**.")
+                # Check the file straight away. A file that cannot be used (empty, or
+                # without the needed columns) is deleted again, so it cannot break
+                # every later preprocessing run.
+                try:
+                    _normalize_dataframe(read_raw_dataset_file(dest))
+                except Exception as exc:  # any reading problem means the file is not usable
+                    dest.unlink(missing_ok=True)
+                    st.error(f"`{dest.name}` cannot be used and was not kept: {exc}")
+                else:
+                    st.success(f"Saved `{dest.name}` to `data/raw/`. Click **Run Preprocessing** then **Train**.")
 
         st.divider()
         st.caption("Tip: For live interface capture with Npcap, run `python main.py --detect-live` as Administrator.")
@@ -795,6 +818,10 @@ def main() -> None:
 
         # An empty space that is redrawn after every flow, so the table looks like it is moving
         live_placeholder = st.empty()
+
+        # Without the replay file the buttons have nothing to send, so say why
+        if (step_btn or stream_btn) and not sim_flows:
+            st.warning("No replay data found. Click **Run Preprocessing** in the sidebar first.")
 
         if step_btn and sim_flows:
             for _ in range(15):
